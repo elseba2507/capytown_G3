@@ -39,5 +39,6 @@ def corre(con_ref, sem=1):
         c.imu(wa/1.03 + 0.0076, dt); c.odom(s)
         if c.estado == "FIN": break
     return [round(math.hypot(xr - c.docks[k][0], yr - c.docks[k][1])*100, 1) for (k, *_), (xr, yr) in zip(c.llegadas, real)]
-for sem in (1, 2):
-    print("sem", sem, "sin referencia:", corre(False, sem), "\n       con ref_tags  :", corre(True, sem))
+if __name__ == "__main__":
+  for sem in (1, 2):
+      print("sem", sem, "sin referencia:", corre(False, sem), "\n       con ref_tags  :", corre(True, sem))

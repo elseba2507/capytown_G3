@@ -49,7 +49,8 @@ class Core:
     def __init__(self, modo="cuadrado", vueltas=1, lado=2.0, v=0.10, w_max=0.5, cd=1.005, ca=1.03,
                  freno=0.027, kp_giro=3.0, w_min=0.12, tol_giro=math.radians(1.0),
                  kp_rumbo=2.0, t_parada=2.0, t_sesgo=2.0, reset_manual=False, r_giro=0.055, desvio=0.035,
-                 usar_tag=True, cam_off=0.12, tag_dist=0.40, ref_tags=None):
+                 usar_tag=True, cam_off=0.12, tag_dist=0.40, ref_tags=None,
+                 reintentos=2, tol_pos=0.04, tol_ang=math.radians(6.0), retro=0.20):
         self.modo, self.v, self.w_max, self.cd, self.ca = modo, v, w_max, cd, ca
         self.docks = [(lado * a, lado * b) for a, b in ESQUINAS]
         self.freno, self.kp_giro, self.w_min, self.tol = freno, kp_giro, w_min, tol_giro
@@ -63,6 +64,9 @@ class Core:
                     for k in range(len(r) // 3)}
         self.lecturas = []                      # (dist, lat, giro) del tag del dock durante la parada
         self.pits = []                          # (dock, n, dx, dy, dth) medidos con el tag
+        self.max_reint, self.tol_pos, self.tol_ang, self.retro = reintentos, tol_pos, tol_ang, retro
+        self.reint = 0                          # reintentos de acople hechos en este dock
+        self.acoples = []                       # (dock, n_reintento, error_cm, dth_deg) al pedir un reintento
         if modo == "giro":
             self.plan = [("GIRA", math.pi / 2)]
         elif modo == "recta":
@@ -147,8 +151,15 @@ class Core:
             L = math.hypot(xd - self.x, yd - self.y)
             self.plan[:0] = [("GIRA", phi), ("AVANZA", arg), ("PARADA", arg)]
             return self._siguiente()
+        if tipo == "APUNTA":                    # girar hacia el dock desde donde esta
+            xd, yd = self.docks[arg]
+            tipo, arg = "GIRA", norm(math.atan2(yd - self.y, xd - self.x) - self.th)
+        elif tipo == "ORIENTA":                 # quedar con el rumbo de llegada al dock
+            tipo, arg = "GIRA", norm(arg - self.th)
         self.estado, self.t_est = tipo, 0.0
-        if tipo == "GIRA":
+        if tipo == "RETROCEDE":
+            self.s0, self.rumbo, self.obj = self.s_prev, self.th, arg
+        elif tipo == "GIRA":
             self.th0, self.obj, self.t_tol = self.th, arg, 0.0
         elif tipo == "PARADA":
             self.par_n, self.par_sum = 0, 0.0
@@ -160,7 +171,7 @@ class Core:
                 xd, yd = self.docks[arg]
                 L = math.hypot(xd - self.x, yd - self.y)
                 self.rumbo = math.atan2(yd - self.y, xd - self.x)
-            self.rumbo += math.atan2(self.desvio, max(L, 0.1))
+            self.rumbo += math.atan2(self.desvio, 2.0)  # desvio medido en tramos de 2 m: angulo fijo
             self.s0 = self.s_prev
             self.obj = max(0.0, L - self.freno)
 
@@ -193,6 +204,12 @@ class Core:
             if self.cd * (self.s_prev - self.s0) >= self.obj or self.t_est > 60.0:
                 v = w = 0.0
                 self._siguiente()
+        elif self.estado == "RETROCEDE":
+            v = -self.v
+            w = clamp(self.kp_rumbo * norm(self.rumbo - self.th), -self.w_max, self.w_max)
+            if self.cd * (self.s0 - self.s_prev) >= max(0.0, self.obj - self.freno) or self.t_est > 20.0:
+                v = w = 0.0
+                self._siguiente()
         elif self.estado == "PARADA":
             if self.t_est >= self.t_parada:       # ya quieto: esta es la llegada creida
                 self.llegadas.append((self.dock, self.x, self.y, self.th))
@@ -200,6 +217,17 @@ class Core:
                     self.sesgo = self.par_sum / self.par_n
                 if self.usar_tag and len(self.lecturas) >= 5:
                     self._reset_con_tag()           # reset de pose con la camara
+                    _, _, ex, ey, eth = self.pits[-1]
+                    fuera = math.hypot(ex, ey) > self.tol_pos or abs(eth) > self.tol_ang
+                    if fuera and self.reint < self.max_reint:   # acople fino: retrocede, apunta, avanza, orienta
+                        self.reint += 1
+                        self.acoples.append((self.dock, self.reint, math.hypot(ex, ey) * 100, math.degrees(eth)))
+                        psi = round(self.th / (math.pi / 2)) * (math.pi / 2)
+                        self.plan[:0] = [("RETROCEDE", self.retro), ("APUNTA", self.dock),
+                                         ("AVANZA", self.dock), ("ORIENTA", psi), ("PARADA", self.dock)]
+                        self._siguiente()
+                        return v, w
+                    self.reint = 0
                 elif self.reset_manual:             # una persona lo puso sobre la cruz
                     self.x, self.y = self.docks[self.dock]
                     self.th = round(self.th / (math.pi / 2)) * (math.pi / 2)
@@ -226,6 +254,7 @@ def main(args=None):
                 ("cd", d.cd), ("ca", d.ca), ("freno", d.freno), ("t_parada", d.t_parada),
                 ("reset_manual", False), ("r_giro", d.r_giro), ("desvio", d.desvio),
                 ("usar_tag", True), ("cam_off", d.cam_off), ("tag_dist", d.tag_dist), ("ref_tags", [0.0]),
+                ("reintentos", d.max_reint),
                 ("log_csv", "")])
             g = lambda n: self.get_parameter(n).value
             self.c = Core(modo=g("modo"), vueltas=int(g("vueltas")), lado=float(g("lado")),
@@ -235,7 +264,8 @@ def main(args=None):
                           reset_manual=bool(g("reset_manual")), r_giro=float(g("r_giro")),
                           desvio=float(g("desvio")), usar_tag=bool(g("usar_tag")),
                           cam_off=float(g("cam_off")), tag_dist=float(g("tag_dist")),
-                          ref_tags=[float(v) for v in g("ref_tags")] if len(g("ref_tags")) >= 3 else None)
+                          ref_tags=[float(v) for v in g("ref_tags")] if len(g("ref_tags")) >= 3 else None,
+                          reintentos=int(g("reintentos")))
             self.s = 0.0
             self.xy = None
             self.t_imu = None
@@ -250,6 +280,7 @@ def main(args=None):
             self.create_subscription(Imu, "/imu", self.on_imu, 50)
             self.create_subscription(PoseStamped, "/tag/pose", self.on_tag, 10)
             self.pits_dichos = 0
+            self.acoples_dichos = 0
             self.pub = self.create_publisher(Twist, "/cmd_vel", 10)
             self.create_timer(1.0 / 30.0, self.loop)
             self.reportado = 0
@@ -305,6 +336,10 @@ def main(args=None):
                 self.get_logger().info(f"LLEGADA E{k + 1}: cree x={x * 100:.1f} cm  y={y * 100:.1f} cm  "
                                        f"th={math.degrees(th):.1f} deg")
                 self.reportado += 1
+            while self.acoples_dichos < len(self.c.acoples):
+                k, n, e, a = self.c.acoples[self.acoples_dichos]
+                self.get_logger().info(f"ACOPLE E{k + 1}: fuera de tolerancia ({e:.1f} cm, {a:+.1f} deg) -> reintento {n}")
+                self.acoples_dichos += 1
             while self.pits_dichos < len(self.c.pits):
                 k, n, dx, dy, dth = self.c.pits[self.pits_dichos]
                 if dx is None:
