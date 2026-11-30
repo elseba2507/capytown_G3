@@ -6,6 +6,7 @@ from ejecutor import Core
 
 def corre(modo, vueltas=1, k_d=1.005, k_g=1.03, ruido_giro=0.0, ve=1.0, sesgo=0.003, semilla=1, **kw):
     rng = np.random.default_rng(semilla)
+    kw.setdefault("r_giro", 0.0); kw.setdefault("desvio", 0.0)   # planta sin corrimiento lateral
     c = Core(modo=modo, vueltas=vueltas, **kw)
     x = y = th = 0.0; s_odom = 0.0; va = wa = 0.0; dt = 1 / 30; tau = 0.27
     giro_extra = 1.0; prev = c.estado

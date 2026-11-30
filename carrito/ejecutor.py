@@ -19,7 +19,7 @@ Uso (desde la carpeta final/ del robot):
     python3 ejecutor.py --ros-args -p modo:=cuadrado -p vueltas:=1 -p log_csv:=ej_cuad1.csv
     (lado del cuadrado o largo de la recta: -p lado:=1.5; por defecto 2.0 m como en la carrera)
     (-p reset_manual:=true -p t_parada:=20.0: en cada parada se pone el robot sobre la cruz, como un pit)
-    (-p r_giro:=0.055 -p desvio:=0.035: corrimiento lateral al girar y por tramo recto, en m)
+    (r_giro 0.055 y desvio 0.035 por defecto: corrimiento lateral al girar y por tramo, medidos el 30/11)
 """
 import csv
 import math
@@ -40,7 +40,7 @@ class Core:
 
     def __init__(self, modo="cuadrado", vueltas=1, lado=2.0, v=0.10, w_max=0.5, cd=1.005, ca=1.03,
                  freno=0.027, kp_giro=3.0, w_min=0.12, tol_giro=math.radians(1.0),
-                 kp_rumbo=2.0, t_parada=2.0, t_sesgo=2.0, reset_manual=False, r_giro=0.0, desvio=0.0):
+                 kp_rumbo=2.0, t_parada=2.0, t_sesgo=2.0, reset_manual=False, r_giro=0.055, desvio=0.035):
         self.modo, self.v, self.w_max, self.cd, self.ca = modo, v, w_max, cd, ca
         self.docks = [(lado * a, lado * b) for a, b in ESQUINAS]
         self.freno, self.kp_giro, self.w_min, self.tol = freno, kp_giro, w_min, tol_giro
@@ -174,7 +174,7 @@ def main(args=None):
             self.declare_parameters("", [
                 ("modo", "cuadrado"), ("vueltas", 1), ("lado", 2.0), ("linear_speed", d.v), ("max_angular", d.w_max),
                 ("cd", d.cd), ("ca", d.ca), ("freno", d.freno), ("t_parada", d.t_parada),
-                ("reset_manual", False), ("r_giro", 0.0), ("desvio", 0.0),
+                ("reset_manual", False), ("r_giro", d.r_giro), ("desvio", d.desvio),
                 ("log_csv", "")])
             g = lambda n: self.get_parameter(n).value
             self.c = Core(modo=g("modo"), vueltas=int(g("vueltas")), lado=float(g("lado")),

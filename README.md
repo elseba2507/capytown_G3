@@ -50,20 +50,33 @@ Paso de calibración elegido α = 0.35 (con 0.10, 0.60 y 0.90 sale 28, 24 y 32 %
 
 **Predicción v0:** ≈ 13 reintentos y 127 s por vuelta. **Meta v1:** ≈ 10 reintentos y 125 s.
 
-## Control v1 (`carrito/ejecutor.py`)
+## Control · `carrito/ejecutor.py` (v1.6, 30/11)
 
-- Pose creída: `th += ca·(wz − sesgo)·dt` con el giroscopio; `x, y` con el avance de `/odom` × cd proyectado con `th`.
-- Planificador: `phi = atan2(yd − y, xd − x) − th`, `L = hypot(xd − x, yd − y)`.
+- Pose creída: `th += ca·(wz − sesgo)·dt` con el giroscopio; `x, y` con el avance con signo de `/odom` × cd proyectado con `th`.
+- Planificador: `phi = atan2(yd − y, xd − x) − th`; después del giro la recta se re-planea hacia el dock.
 - Giro: P sobre el ángulo del giroscopio (kp 3, mínimo 0.12 rad/s, tolerancia 1° durante 0.2 s).
-- Recta: rumbo sostenido con el giroscopio (kp 2) y corte en `L − freno`.
-- Valores iniciales: cd 1.005, ca 1.03, freno 0.027 m. Sesgo del giroscopio medido 1 s quieto al arrancar.
+- Recta: rumbo sostenido con el giroscopio (kp 2), apuntada `atan(desvio/L)` a la izquierda, corte en `L − freno`.
+- Sesgo del giroscopio: 2 s al arrancar y re-medido en cada parada con el robot quieto (sube ~0.035 °/s con el uso).
+- Corrimiento al girar: el derrape de las 4 ruedas deja el centro `r_giro` hacia afuera del giro; la pose creída lo suma.
+- Ignora saltos de `/odom` > 0.3 m (reinicio del ESP32 con batería baja).
+- Valores: cd 1.005, ca 1.03, freno 0.027 m, r_giro 0.055 m, desvio 0.035 m.
 
 ```bash
 python3 ejecutor.py --ros-args -p modo:=giro -p log_csv:=ej_giro1.csv
 python3 ejecutor.py --ros-args -p modo:=recta -p log_csv:=ej_recta1.csv
-python3 ejecutor.py --ros-args -p modo:=cuadrado -p vueltas:=1 -p log_csv:=ej_cuad1.csv
+python3 ejecutor.py --ros-args -p modo:=cuadrado -p vueltas:=2 -p reset_manual:=true -p t_parada:=20.0 -p log_csv:=ej_cuad10.csv
 ```
 
-Simulación offline (`python3 herramientas/sim_ejecutor.py`): error en cada dock ≤ 1.1 cm si el giroscopio ve todo el derrape; 2–19 cm si ve el 60 %; 7–48 cm si no lo ve. El reset con el tag en el pit sigue siendo necesario.
+### Pruebas en el robot (25–30/11, pista de 5 × 5 papeles de 50 cm, cuadrado de 2 m)
 
-Pendiente de probar en el robot (sesión 3).
+| Prueba | Resultado |
+| --- | --- |
+| 3 giros (v1) | real 90 / 92 / 93°; ruido 1.5° (con /odom era 4.5°) |
+| 5 rectas (v1) | paran en 200 cm, rumbo ≈ 0°, lateral 0 / +2.5 / −1 cm |
+| Cuadrado sin pit (v1.1) | el robot cree volver a E1 con 1.8 cm; real ≈ 36 cm |
+| Cuadrado con reset manual (v1.3–v1.4) | 3.5 / 7.5 / 6 / 11.5 y 3.5 / 9 / 12 / 8 cm, siempre a la derecha |
+| Cuadrado con reset manual, 2 vueltas (v1.6) | 0 / −2.5 / +4.5 / +9 / +4.5 / 0 / 0 / +6.5 cm (+ = derecha): media +2.75 cm, σ 4 cm, 4 de 8 dentro de 4 cm |
+
+"Reset manual" simula el pit: en cada parada una persona pone el robot sobre la cruz, como hará el reset de pose con el tag.
+
+Herramientas: `analiza_bags.py` (giro /odom vs giroscopio), `tramos_bag.py` (rumbo por tramo y giro a mano en las paradas), `sim_ejecutor.py` y `sim_pivote.py` (simulación offline).
