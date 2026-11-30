@@ -13,8 +13,10 @@ Ejecutor (lazo abierto respecto al mundo):
     avanza hasta recorrer L - freno       (equivale a L / cd en /odom), rumbo sostenido con th
 
 Pit con tag: en cada parada junta /tag/pose (nodo camara_apriltag) del tag del dock (ID = estacion)
-y reinicia la pose creida con la mediana: el tag esta tag_dist delante del dock y la camara cam_off
-delante del centro del robot.
+y reinicia la pose creida con la mediana. Si se dio ref_tags (lo que mide la camara con el robot
+puesto perfecto en cada cruz: dist cm, lat cm, giro deg por tag), la pose sale de la diferencia con
+esa referencia, y un tag torcido o corrido no importa. Sin referencia: el tag esta tag_dist delante
+del dock y la camara cam_off delante del centro del robot.
 
 Topicos: suscribe /odom, /imu, /tag/pose · publica /cmd_vel
 Uso (desde la carpeta final/ del robot):
@@ -47,7 +49,7 @@ class Core:
     def __init__(self, modo="cuadrado", vueltas=1, lado=2.0, v=0.10, w_max=0.5, cd=1.005, ca=1.03,
                  freno=0.027, kp_giro=3.0, w_min=0.12, tol_giro=math.radians(1.0),
                  kp_rumbo=2.0, t_parada=2.0, t_sesgo=2.0, reset_manual=False, r_giro=0.055, desvio=0.035,
-                 usar_tag=True, cam_off=0.12, tag_dist=0.40):
+                 usar_tag=True, cam_off=0.12, tag_dist=0.40, ref_tags=None):
         self.modo, self.v, self.w_max, self.cd, self.ca = modo, v, w_max, cd, ca
         self.docks = [(lado * a, lado * b) for a, b in ESQUINAS]
         self.freno, self.kp_giro, self.w_min, self.tol = freno, kp_giro, w_min, tol_giro
@@ -56,6 +58,9 @@ class Core:
         self.r_giro = r_giro                    # al girar, el centro queda corrido r_giro (m) hacia afuera del giro
         self.desvio = desvio                    # corrimiento lateral a la derecha por tramo (m): se apunta a la izquierda
         self.usar_tag, self.cam_off, self.tag_dist = usar_tag, cam_off, tag_dist
+        r = list(ref_tags or [])                # [d1, l1, g1, d2, l2, g2, ...] en cm y grados
+        self.ref = {k + 1: (r[3 * k] / 100, r[3 * k + 1] / 100, math.radians(r[3 * k + 2]))
+                    for k in range(len(r) // 3)}
         self.lecturas = []                      # (dist, lat, giro) del tag del dock durante la parada
         self.pits = []                          # (dock, n, dx, dy, dth) medidos con el tag
         if modo == "giro":
@@ -94,8 +99,19 @@ class Core:
         """Pose del robot respecto al dock (x adelante, y a la izquierda) desde la mediana de las lecturas."""
         dist, lat, giro = np.median(np.array(self.lecturas), axis=0)
         dth = -giro                                         # giro + = camara apunta a la derecha
-        xc = self.tag_dist - dist - self.cam_off * math.cos(dth)
-        yc = -lat - self.cam_off * math.sin(dth)
+        ref = self.ref.get(self.dock + 1)
+        if ref is None:                                     # tag ideal: tag_dist delante del dock, de frente
+            xc = self.tag_dist - dist - self.cam_off * math.cos(dth)
+            yc = -lat - self.cam_off * math.sin(dth)
+        else:                                               # camara respecto a la camara de referencia
+            d0, l0, g0 = ref
+            f0 = (math.sin(g0), -math.cos(g0))              # adelante de la camara de referencia (marco del tag)
+            iz0 = (-math.cos(g0), -math.sin(g0))            # su izquierda
+            du, dv = lat - l0, dist - d0
+            dx, dy = du * f0[0] + dv * f0[1], du * iz0[0] + dv * iz0[1]
+            dth = -(giro - g0)
+            xc = self.cam_off + dx - self.cam_off * math.cos(dth)
+            yc = dy - self.cam_off * math.sin(dth)
         psi = round(self.th / (math.pi / 2)) * (math.pi / 2)   # rumbo con que llego al dock
         xd, yd = self.docks[self.dock]
         self.x = xd + math.cos(psi) * xc - math.sin(psi) * yc
@@ -209,7 +225,7 @@ def main(args=None):
                 ("modo", "cuadrado"), ("vueltas", 1), ("lado", 2.0), ("linear_speed", d.v), ("max_angular", d.w_max),
                 ("cd", d.cd), ("ca", d.ca), ("freno", d.freno), ("t_parada", d.t_parada),
                 ("reset_manual", False), ("r_giro", d.r_giro), ("desvio", d.desvio),
-                ("usar_tag", True), ("cam_off", d.cam_off), ("tag_dist", d.tag_dist),
+                ("usar_tag", True), ("cam_off", d.cam_off), ("tag_dist", d.tag_dist), ("ref_tags", [0.0]),
                 ("log_csv", "")])
             g = lambda n: self.get_parameter(n).value
             self.c = Core(modo=g("modo"), vueltas=int(g("vueltas")), lado=float(g("lado")),
@@ -218,7 +234,8 @@ def main(args=None):
                           freno=float(g("freno")), t_parada=float(g("t_parada")),
                           reset_manual=bool(g("reset_manual")), r_giro=float(g("r_giro")),
                           desvio=float(g("desvio")), usar_tag=bool(g("usar_tag")),
-                          cam_off=float(g("cam_off")), tag_dist=float(g("tag_dist")))
+                          cam_off=float(g("cam_off")), tag_dist=float(g("tag_dist")),
+                          ref_tags=[float(v) for v in g("ref_tags")] if len(g("ref_tags")) >= 3 else None)
             self.s = 0.0
             self.xy = None
             self.t_imu = None
@@ -238,7 +255,8 @@ def main(args=None):
             self.reportado = 0
             self.fin_dicho = False
             self.get_logger().info(f"ejecutor listo: modo={g('modo')} cd={self.c.cd} ca={self.c.ca} "
-                                   f"freno={self.c.freno} r_giro={self.c.r_giro} desvio={self.c.desvio}. Quieto 2 s para medir el sesgo del giroscopio...")
+                                   f"freno={self.c.freno} r_giro={self.c.r_giro} desvio={self.c.desvio} "
+                                   f"tags con referencia={sorted(self.c.ref)}. Quieto 2 s para medir el sesgo del giroscopio...")
 
         def now(self):
             return self.get_clock().now().nanoseconds * 1e-9

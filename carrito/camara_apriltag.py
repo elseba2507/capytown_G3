@@ -44,7 +44,7 @@ class CamaraAprilTag(Node):
             raise SystemExit(f"No se pudo abrir /dev/video{g('dev')}")
         self.pub = self.create_publisher(PoseStamped, "/tag/pose", 10)
         self.create_timer(1.0 / float(g("hz")), self.loop)
-        self.vistos = 0
+        self.ultimas = {}                   # por tag: ultimas lecturas, para mostrar la mediana
         self.get_logger().info(f"camara_apriltag listo: fx {self.K[0, 0]:.0f} fy {self.K[1, 1]:.0f} -> /tag/pose")
 
     def loop(self):
@@ -69,10 +69,12 @@ class CamaraAprilTag(Node):
             m.pose.position.x, m.pose.position.y = float(p[2]), float(p[0])
             m.pose.orientation.z, m.pose.orientation.w = math.sin(giro / 2), math.cos(giro / 2)
             self.pub.publish(m)
-            self.vistos += 1
-            if self.vistos % 30 == 1:
-                self.get_logger().info(f"tag {int(i)}: dist {p[2] * 100:.1f} cm  lat {p[0] * 100:+.1f} cm  "
-                                       f"giro {math.degrees(giro):+.1f} deg")
+            u = self.ultimas.setdefault(int(i), [])
+            u.append((p[2] * 100, p[0] * 100, math.degrees(giro)))
+            if len(u) >= 30:                    # cada ~2 s: mediana de las ultimas 30 lecturas de ese tag
+                d, l, g = np.median(np.array(u), axis=0)
+                self.get_logger().info(f"tag {int(i)} (mediana de 30): dist {d:.1f} cm  lat {l:+.1f} cm  giro {g:+.1f} deg")
+                u.clear()
 
 
 def main():
