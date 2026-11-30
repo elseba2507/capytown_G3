@@ -17,6 +17,8 @@ y reinicia la pose creida con la mediana. Si se dio ref_tags (lo que mide la cam
 puesto perfecto en cada cruz: dist cm, lat cm, giro deg por tag), la pose sale de la diferencia con
 esa referencia, y un tag torcido o corrido no importa. Sin referencia: el tag esta tag_dist delante
 del dock y la camara cam_off delante del centro del robot.
+Coherencia: si el rumbo que da la camara difiere del giroscopio en mas de tol_coh (4 deg), la lectura
+se descarta (un tag chico visto casi de frente tiene dos poses posibles, inclinada a un lado o al otro).
 
 Topicos: suscribe /odom, /imu, /tag/pose · publica /cmd_vel
 Uso (desde la carpeta final/ del robot):
@@ -50,7 +52,8 @@ class Core:
                  freno=0.027, kp_giro=3.0, w_min=0.12, tol_giro=math.radians(1.0),
                  kp_rumbo=2.0, t_parada=2.0, t_sesgo=2.0, reset_manual=False, r_giro=0.055, desvio=0.035,
                  usar_tag=True, cam_off=0.12, tag_dist=0.40, ref_tags=None,
-                 reintentos=2, tol_pos=0.04, tol_ang=math.radians(6.0), retro=0.20):
+                 reintentos=2, tol_pos=0.04, tol_ang=math.radians(6.0), retro=0.20,
+                 tol_coh=math.radians(4.0)):
         self.modo, self.v, self.w_max, self.cd, self.ca = modo, v, w_max, cd, ca
         self.docks = [(lado * a, lado * b) for a, b in ESQUINAS]
         self.freno, self.kp_giro, self.w_min, self.tol = freno, kp_giro, w_min, tol_giro
@@ -65,6 +68,8 @@ class Core:
         self.lecturas = []                      # (dist, lat, giro) del tag del dock durante la parada
         self.pits = []                          # (dock, n, dx, dy, dth) medidos con el tag
         self.max_reint, self.tol_pos, self.tol_ang, self.retro = reintentos, tol_pos, tol_ang, retro
+        self.tol_coh = tol_coh                  # maxima diferencia de rumbo camara vs giroscopio
+        self.dudas = []                         # (dock, dth_tag_deg, dif_deg) lecturas descartadas
         self.reint = 0                          # reintentos de acople hechos en este dock
         self.acoples = []                       # (dock, n_reintento, error_cm, dth_deg) al pedir un reintento
         if modo == "giro":
@@ -117,11 +122,16 @@ class Core:
             xc = self.cam_off + dx - self.cam_off * math.cos(dth)
             yc = dy - self.cam_off * math.sin(dth)
         psi = round(self.th / (math.pi / 2)) * (math.pi / 2)   # rumbo con que llego al dock
+        dif = norm(psi + dth - self.th)                     # rumbo segun la camara - rumbo segun el giroscopio
+        if abs(dif) > self.tol_coh:     # tag chico visto casi de frente: a veces la pose sale "espejada"
+            self.dudas.append((self.dock, math.degrees(dth), math.degrees(dif)))
+            return False                # el giroscopio es mas confiable en un tramo: no se cree a la camara
         xd, yd = self.docks[self.dock]
         self.x = xd + math.cos(psi) * xc - math.sin(psi) * yc
         self.y = yd + math.sin(psi) * xc + math.cos(psi) * yc
         self.th = psi + dth
         self.pits.append((self.dock, len(self.lecturas), xc, yc, dth))
+        return True
 
     def odom(self, s):
         """s = avance acumulado segun /odom (m, con signo: + hacia adelante)."""
@@ -216,17 +226,17 @@ class Core:
                 if self.par_n > 25:                 # >= 1 s de muestras quietas
                     self.sesgo = self.par_sum / self.par_n
                 if self.usar_tag and len(self.lecturas) >= 5:
-                    self._reset_con_tag()           # reset de pose con la camara
-                    _, _, ex, ey, eth = self.pits[-1]
-                    fuera = math.hypot(ex, ey) > self.tol_pos or abs(eth) > self.tol_ang
-                    if fuera and self.reint < self.max_reint:   # acople fino: retrocede, apunta, avanza, orienta
-                        self.reint += 1
-                        self.acoples.append((self.dock, self.reint, math.hypot(ex, ey) * 100, math.degrees(eth)))
-                        psi = round(self.th / (math.pi / 2)) * (math.pi / 2)
-                        self.plan[:0] = [("RETROCEDE", self.retro), ("APUNTA", self.dock),
-                                         ("AVANZA", self.dock), ("ORIENTA", psi), ("PARADA", self.dock)]
-                        self._siguiente()
-                        return v, w
+                    if self._reset_con_tag():       # reset de pose con la camara (False si la lectura es dudosa)
+                        _, _, ex, ey, eth = self.pits[-1]
+                        fuera = math.hypot(ex, ey) > self.tol_pos or abs(eth) > self.tol_ang
+                        if fuera and self.reint < self.max_reint:   # acople fino: retrocede, apunta, avanza, orienta
+                            self.reint += 1
+                            self.acoples.append((self.dock, self.reint, math.hypot(ex, ey) * 100, math.degrees(eth)))
+                            psi = round(self.th / (math.pi / 2)) * (math.pi / 2)
+                            self.plan[:0] = [("RETROCEDE", self.retro), ("APUNTA", self.dock),
+                                             ("AVANZA", self.dock), ("ORIENTA", psi), ("PARADA", self.dock)]
+                            self._siguiente()
+                            return v, w
                     self.reint = 0
                 elif self.reset_manual:             # una persona lo puso sobre la cruz
                     self.x, self.y = self.docks[self.dock]
@@ -254,7 +264,7 @@ def main(args=None):
                 ("cd", d.cd), ("ca", d.ca), ("freno", d.freno), ("t_parada", d.t_parada),
                 ("reset_manual", False), ("r_giro", d.r_giro), ("desvio", d.desvio),
                 ("usar_tag", True), ("cam_off", d.cam_off), ("tag_dist", d.tag_dist), ("ref_tags", [0.0]),
-                ("reintentos", d.max_reint),
+                ("reintentos", d.max_reint), ("tol_coh", math.degrees(d.tol_coh)),
                 ("log_csv", "")])
             g = lambda n: self.get_parameter(n).value
             self.c = Core(modo=g("modo"), vueltas=int(g("vueltas")), lado=float(g("lado")),
@@ -265,7 +275,7 @@ def main(args=None):
                           desvio=float(g("desvio")), usar_tag=bool(g("usar_tag")),
                           cam_off=float(g("cam_off")), tag_dist=float(g("tag_dist")),
                           ref_tags=[float(v) for v in g("ref_tags")] if len(g("ref_tags")) >= 3 else None,
-                          reintentos=int(g("reintentos")))
+                          reintentos=int(g("reintentos")), tol_coh=math.radians(float(g("tol_coh"))))
             self.s = 0.0
             self.xy = None
             self.t_imu = None
@@ -281,6 +291,7 @@ def main(args=None):
             self.create_subscription(PoseStamped, "/tag/pose", self.on_tag, 10)
             self.pits_dichos = 0
             self.acoples_dichos = 0
+            self.dudas_dichas = 0
             self.pub = self.create_publisher(Twist, "/cmd_vel", 10)
             self.create_timer(1.0 / 30.0, self.loop)
             self.reportado = 0
@@ -340,6 +351,11 @@ def main(args=None):
                 k, n, e, a = self.c.acoples[self.acoples_dichos]
                 self.get_logger().info(f"ACOPLE E{k + 1}: fuera de tolerancia ({e:.1f} cm, {a:+.1f} deg) -> reintento {n}")
                 self.acoples_dichos += 1
+            while self.dudas_dichas < len(self.c.dudas):
+                k, a, d = self.c.dudas[self.dudas_dichas]
+                self.get_logger().info(f"PIT E{k + 1}: tag DUDOSO (camara dth {a:+.1f} deg, no coincide con el "
+                                       f"giroscopio por {d:+.1f} deg) -> se ignora")
+                self.dudas_dichas += 1
             while self.pits_dichos < len(self.c.pits):
                 k, n, dx, dy, dth = self.c.pits[self.pits_dichos]
                 if dx is None:
