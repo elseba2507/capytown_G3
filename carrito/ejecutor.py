@@ -19,6 +19,7 @@ Uso (desde la carpeta final/ del robot):
     python3 ejecutor.py --ros-args -p modo:=cuadrado -p vueltas:=1 -p log_csv:=ej_cuad1.csv
     (lado del cuadrado o largo de la recta: -p lado:=1.5; por defecto 2.0 m como en la carrera)
     (-p reset_manual:=true -p t_parada:=20.0: en cada parada se pone el robot sobre la cruz, como un pit)
+    (-p r_giro:=0.06 -p desvio:=0.03: pivote adelantado al girar y corrimiento lateral por tramo, en m)
 """
 import csv
 import math
@@ -39,12 +40,14 @@ class Core:
 
     def __init__(self, modo="cuadrado", vueltas=1, lado=2.0, v=0.10, w_max=0.5, cd=1.005, ca=1.03,
                  freno=0.027, kp_giro=3.0, w_min=0.12, tol_giro=math.radians(1.0),
-                 kp_rumbo=2.0, t_parada=2.0, t_sesgo=2.0, reset_manual=False):
+                 kp_rumbo=2.0, t_parada=2.0, t_sesgo=2.0, reset_manual=False, r_giro=0.0, desvio=0.0):
         self.modo, self.v, self.w_max, self.cd, self.ca = modo, v, w_max, cd, ca
         self.docks = [(lado * a, lado * b) for a, b in ESQUINAS]
         self.freno, self.kp_giro, self.w_min, self.tol = freno, kp_giro, w_min, tol_giro
         self.kp_rumbo, self.t_parada, self.t_sesgo = kp_rumbo, t_parada, t_sesgo
         self.reset_manual = reset_manual        # en cada parada una persona pone el robot sobre la cruz
+        self.r_giro = r_giro                    # el robot gira sobre un punto r_giro (m) delante de su centro
+        self.desvio = desvio                    # corrimiento lateral a la derecha por tramo (m): se apunta a la izquierda
         if modo == "giro":
             self.plan = [("GIRA", math.pi / 2)]
         elif modo == "recta":
@@ -98,7 +101,7 @@ class Core:
             xd, yd = self.docks[arg]
             phi = norm(math.atan2(yd - self.y, xd - self.x) - self.th)
             L = math.hypot(xd - self.x, yd - self.y)
-            self.plan[:0] = [("GIRA", phi), ("AVANZA", L), ("PARADA", arg)]
+            self.plan[:0] = [("GIRA", phi), ("AVANZA", arg), ("PARADA", arg)]
             return self._siguiente()
         self.estado, self.t_est = tipo, 0.0
         if tipo == "GIRA":
@@ -106,8 +109,15 @@ class Core:
         elif tipo == "PARADA":
             self.par_n, self.par_sum = 0, 0.0
         elif tipo == "AVANZA":
-            self.s0, self.rumbo = self.s_prev, self.th
-            self.obj = max(0.0, arg - self.freno)
+            if self.modo == "recta":            # arg = largo (m)
+                L, self.rumbo = arg, self.th
+            else:                               # arg = dock: se re-planea desde la pose tras el giro
+                xd, yd = self.docks[arg]
+                L = math.hypot(xd - self.x, yd - self.y)
+                self.rumbo = math.atan2(yd - self.y, xd - self.x)
+            self.rumbo += math.atan2(self.desvio, max(L, 0.1))
+            self.s0 = self.s_prev
+            self.obj = max(0.0, L - self.freno)
 
     def update(self, dt):
         self.t += dt
@@ -127,6 +137,9 @@ class Core:
             self.t_tol = self.t_tol + dt if abs(e) < self.tol else 0.0
             if self.t_tol >= 0.2 or self.t_est > 15.0:
                 w = 0.0
+                # giro sobre un punto delante del centro: el centro termina a la derecha y atras
+                self.x += self.r_giro * (math.cos(self.th0) - math.cos(self.th))
+                self.y += self.r_giro * (math.sin(self.th0) - math.sin(self.th))
                 self._siguiente()
         elif self.estado == "AVANZA":
             v = self.v
@@ -160,14 +173,15 @@ def main(args=None):
             self.declare_parameters("", [
                 ("modo", "cuadrado"), ("vueltas", 1), ("lado", 2.0), ("linear_speed", d.v), ("max_angular", d.w_max),
                 ("cd", d.cd), ("ca", d.ca), ("freno", d.freno), ("t_parada", d.t_parada),
-                ("reset_manual", False),
+                ("reset_manual", False), ("r_giro", 0.0), ("desvio", 0.0),
                 ("log_csv", "")])
             g = lambda n: self.get_parameter(n).value
             self.c = Core(modo=g("modo"), vueltas=int(g("vueltas")), lado=float(g("lado")),
                           v=float(g("linear_speed")),
                           w_max=float(g("max_angular")), cd=float(g("cd")), ca=float(g("ca")),
                           freno=float(g("freno")), t_parada=float(g("t_parada")),
-                          reset_manual=bool(g("reset_manual")))
+                          reset_manual=bool(g("reset_manual")), r_giro=float(g("r_giro")),
+                          desvio=float(g("desvio")))
             self.s = 0.0
             self.xy = None
             self.t_imu = None
@@ -185,7 +199,7 @@ def main(args=None):
             self.reportado = 0
             self.fin_dicho = False
             self.get_logger().info(f"ejecutor listo: modo={g('modo')} cd={self.c.cd} ca={self.c.ca} "
-                                   f"freno={self.c.freno}. Quieto 2 s para medir el sesgo del giroscopio...")
+                                   f"freno={self.c.freno} r_giro={self.c.r_giro} desvio={self.c.desvio}. Quieto 2 s para medir el sesgo del giroscopio...")
 
         def now(self):
             return self.get_clock().now().nanoseconds * 1e-9
