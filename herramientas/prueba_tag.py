@@ -5,8 +5,10 @@ Abre la camara con OpenCV, busca tags 36h11 y, si conoce fx, calcula donde esta 
 respecto al tag con solvePnP. Guarda la ultima imagen con los tags marcados en prueba_tag.jpg.
 
     python3 prueba_tag.py                       # solo detecta: id, lado en pixeles
-    python3 prueba_tag.py --dist 0.28           # calibra fx con el tag a 28 cm, de frente y centrado
-    python3 prueba_tag.py --fx 610              # pose: distancia, lateral y giro respecto al tag
+    python3 prueba_tag.py --dist 0.28           # calibra fx y fy con el tag a 28 cm, de frente y centrado
+    python3 prueba_tag.py --fx 410 --fy 550     # pose: distancia, lateral y giro respecto al tag
+
+La camara entrega 640x480 apretando una imagen 16:9: los pixeles no son cuadrados (fx != fy).
 
 Convenios (mirando el tag desde el carrito):
     dist  = distancia de la camara al plano del tag (m)
@@ -23,7 +25,8 @@ import numpy as np
 ap = argparse.ArgumentParser()
 ap.add_argument("--dev", type=int, default=0, help="numero de /dev/videoN")
 ap.add_argument("--tam", type=float, default=0.06, help="lado del cuadrado negro (m)")
-ap.add_argument("--fx", type=float, default=0.0, help="focal en pixeles (sale de --dist)")
+ap.add_argument("--fx", type=float, default=0.0, help="focal horizontal en pixeles (sale de --dist)")
+ap.add_argument("--fy", type=float, default=0.0, help="focal vertical en pixeles (sale de --dist)")
 ap.add_argument("--dist", type=float, default=0.0, help="distancia real camara-tag para calibrar fx (m)")
 ap.add_argument("--n", type=int, default=30, help="cuadros a leer")
 a = ap.parse_args()
@@ -38,7 +41,7 @@ det = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_A
 s = a.tam / 2
 obj = np.array([[-s, s, 0], [s, s, 0], [s, -s, 0], [-s, -s, 0]], dtype=np.float32)  # orden de esquinas de aruco
 
-lados, img = [], None
+anchos, altos, poses, img = [], [], [], None
 t0 = time.time()
 for k in range(a.n):
     ok, img = cam.read()
@@ -53,23 +56,34 @@ for k in range(a.n):
     cv2.aruco.drawDetectedMarkers(img, esquinas, ids)
     for c, i in zip(esquinas, ids.ravel()):
         c = c.reshape(4, 2)
-        lado = np.mean([np.linalg.norm(c[j] - c[(j + 1) % 4]) for j in range(4)])
-        lados.append(lado)
-        txt = f"cuadro {k}: tag {i}  lado {lado:.1f} px  centro ({c[:, 0].mean():.0f}, {c[:, 1].mean():.0f})"
+        ancho = (np.linalg.norm(c[0] - c[1]) + np.linalg.norm(c[3] - c[2])) / 2   # bordes de arriba y abajo
+        alto = (np.linalg.norm(c[0] - c[3]) + np.linalg.norm(c[1] - c[2])) / 2    # bordes izquierdo y derecho
+        anchos.append(ancho)
+        altos.append(alto)
+        txt = (f"cuadro {k}: tag {i}  ancho {ancho:.1f} px  alto {alto:.1f} px  "
+               f"centro ({c[:, 0].mean():.0f}, {c[:, 1].mean():.0f})")
         if a.fx > 0:
-            K = np.array([[a.fx, 0, w / 2], [0, a.fx, h / 2], [0, 0, 1]], dtype=np.float64)
+            fy = a.fy if a.fy > 0 else a.fx
+            K = np.array([[a.fx, 0, w / 2], [0, fy, h / 2], [0, 0, 1]], dtype=np.float64)
             ok, rv, tv = cv2.solvePnP(obj, c.astype(np.float32), K, None, flags=cv2.SOLVEPNP_ITERATIVE)
             R, _ = cv2.Rodrigues(rv)
             p = -R.T @ tv.ravel()                       # camara en el marco del tag (z sale del tag, hacia el carrito)
             eje = R.T @ np.array([0.0, 0.0, 1.0])       # hacia donde mira la camara, en el marco del tag
             giro = math.degrees(math.atan2(eje[0], -eje[2]))
             txt += f"  ->  dist {p[2] * 100:.1f} cm  lat {p[0] * 100:+.1f} cm  giro {giro:+.1f} deg"
+            poses.append((p[2] * 100, p[0] * 100, giro))
+            if abs(c[:, 1].mean() - h / 2) > 80 or abs(c[:, 0].mean() - w / 2) > 120:
+                txt += "  (tag lejos del centro de la imagen: la medicion empeora)"
         print(txt)
 print(f"{a.n} cuadros en {time.time() - t0:.1f} s; imagen {img.shape[1] if img is not None else '?'}x"
       f"{img.shape[0] if img is not None else '?'}")
-if lados and a.dist > 0:
-    fx = np.median(lados) * a.dist / a.tam
-    print(f"fx = {fx:.0f} px  (usar: --fx {fx:.0f})")
+if poses:
+    d, l, g = np.median(np.array(poses), axis=0)
+    print(f"MEDIANA: dist {d:.1f} cm   lat {l:+.1f} cm   giro {g:+.1f} deg   ({len(poses)} lecturas)")
+if anchos and a.dist > 0:
+    fx = np.median(anchos) * a.dist / a.tam
+    fy = np.median(altos) * a.dist / a.tam
+    print(f"fx = {fx:.0f} px   fy = {fy:.0f} px   (usar: --fx {fx:.0f} --fy {fy:.0f})   ancho/alto = {fx / fy:.2f}")
 if img is not None:
     cv2.imwrite("prueba_tag.jpg", img)
     print("imagen guardada en prueba_tag.jpg")
