@@ -7,6 +7,7 @@ respecto al tag con solvePnP. Guarda la ultima imagen con los tags marcados en p
     python3 prueba_tag.py                       # solo detecta: id, lado en pixeles
     python3 prueba_tag.py --dist 0.28           # calibra fx y fy con el tag a 28 cm, de frente y centrado
     python3 prueba_tag.py --fx 410 --fy 550     # pose: distancia, lateral y giro respecto al tag
+    python3 prueba_tag.py --calib camara.yaml   # pose con la calibracion completa (corrige la distorsion)
 
 La camara entrega 640x480 apretando una imagen 16:9: los pixeles no son cuadrados (fx != fy).
 
@@ -28,6 +29,7 @@ ap.add_argument("--tam", type=float, default=0.06, help="lado del cuadrado negro
 ap.add_argument("--fx", type=float, default=0.0, help="focal horizontal en pixeles (sale de --dist)")
 ap.add_argument("--fy", type=float, default=0.0, help="focal vertical en pixeles (sale de --dist)")
 ap.add_argument("--dist", type=float, default=0.0, help="distancia real camara-tag para calibrar fx (m)")
+ap.add_argument("--calib", default="", help="camara.yaml de calibrar_camara.py (K y distorsion)")
 ap.add_argument("--n", type=int, default=30, help="cuadros a leer")
 a = ap.parse_args()
 
@@ -42,6 +44,12 @@ s = a.tam / 2
 obj = np.array([[-s, s, 0], [s, s, 0], [s, -s, 0], [-s, -s, 0]], dtype=np.float32)  # orden de esquinas de aruco
 
 anchos, altos, poses, img = [], [], [], None
+Kc, Dc = None, None
+if a.calib:
+    fs = cv2.FileStorage(a.calib, cv2.FILE_STORAGE_READ)
+    Kc, Dc = fs.getNode("K").mat(), fs.getNode("dist").mat()
+    fs.release()
+    print(f"calibracion: fx {Kc[0, 0]:.0f} fy {Kc[1, 1]:.0f} cx {Kc[0, 2]:.0f} cy {Kc[1, 2]:.0f}  k1 {Dc.ravel()[0]:+.3f}")
 t0 = time.time()
 for k in range(a.n):
     ok, img = cam.read()
@@ -62,10 +70,13 @@ for k in range(a.n):
         altos.append(alto)
         txt = (f"cuadro {k}: tag {i}  ancho {ancho:.1f} px  alto {alto:.1f} px  "
                f"centro ({c[:, 0].mean():.0f}, {c[:, 1].mean():.0f})")
-        if a.fx > 0:
-            fy = a.fy if a.fy > 0 else a.fx
-            K = np.array([[a.fx, 0, w / 2], [0, fy, h / 2], [0, 0, 1]], dtype=np.float64)
-            ok, rv, tv = cv2.solvePnP(obj, c.astype(np.float32), K, None, flags=cv2.SOLVEPNP_ITERATIVE)
+        if a.fx > 0 or Kc is not None:
+            if Kc is not None:
+                K, D = Kc, Dc
+            else:
+                fy = a.fy if a.fy > 0 else a.fx
+                K, D = np.array([[a.fx, 0, w / 2], [0, fy, h / 2], [0, 0, 1]], dtype=np.float64), None
+            ok, rv, tv = cv2.solvePnP(obj, c.astype(np.float32), K, D, flags=cv2.SOLVEPNP_ITERATIVE)
             R, _ = cv2.Rodrigues(rv)
             p = -R.T @ tv.ravel()                       # camara en el marco del tag (z sale del tag, hacia el carrito)
             eje = R.T @ np.array([0.0, 0.0, 1.0])       # hacia donde mira la camara, en el marco del tag
