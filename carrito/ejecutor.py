@@ -12,7 +12,11 @@ Ejecutor (lazo abierto respecto al mundo):
     gira hasta que th avance phi          (equivale a phi / ca en el giroscopio)
     avanza hasta recorrer L - freno       (equivale a L / cd en /odom), rumbo sostenido con th
 
-Topicos: suscribe /odom, /imu · publica /cmd_vel
+Pit con tag: en cada parada junta /tag/pose (nodo camara_apriltag) del tag del dock (ID = estacion)
+y reinicia la pose creida con la mediana: el tag esta tag_dist delante del dock y la camara cam_off
+delante del centro del robot.
+
+Topicos: suscribe /odom, /imu, /tag/pose · publica /cmd_vel
 Uso (desde la carpeta final/ del robot):
     python3 ejecutor.py --ros-args -p modo:=giro  -p log_csv:=ej_giro1.csv
     python3 ejecutor.py --ros-args -p modo:=recta -p log_csv:=ej_recta1.csv
@@ -23,6 +27,8 @@ Uso (desde la carpeta final/ del robot):
 """
 import csv
 import math
+
+import numpy as np
 
 ESQUINAS = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]  # D1..D4 en unidades de lado, respecto a D1
 
@@ -40,7 +46,8 @@ class Core:
 
     def __init__(self, modo="cuadrado", vueltas=1, lado=2.0, v=0.10, w_max=0.5, cd=1.005, ca=1.03,
                  freno=0.027, kp_giro=3.0, w_min=0.12, tol_giro=math.radians(1.0),
-                 kp_rumbo=2.0, t_parada=2.0, t_sesgo=2.0, reset_manual=False, r_giro=0.055, desvio=0.035):
+                 kp_rumbo=2.0, t_parada=2.0, t_sesgo=2.0, reset_manual=False, r_giro=0.055, desvio=0.035,
+                 usar_tag=True, cam_off=0.12, tag_dist=0.40):
         self.modo, self.v, self.w_max, self.cd, self.ca = modo, v, w_max, cd, ca
         self.docks = [(lado * a, lado * b) for a, b in ESQUINAS]
         self.freno, self.kp_giro, self.w_min, self.tol = freno, kp_giro, w_min, tol_giro
@@ -48,6 +55,9 @@ class Core:
         self.reset_manual = reset_manual        # en cada parada una persona pone el robot sobre la cruz
         self.r_giro = r_giro                    # al girar, el centro queda corrido r_giro (m) hacia afuera del giro
         self.desvio = desvio                    # corrimiento lateral a la derecha por tramo (m): se apunta a la izquierda
+        self.usar_tag, self.cam_off, self.tag_dist = usar_tag, cam_off, tag_dist
+        self.lecturas = []                      # (dist, lat, giro) del tag del dock durante la parada
+        self.pits = []                          # (dock, n, dx, dy, dth) medidos con el tag
         if modo == "giro":
             self.plan = [("GIRA", math.pi / 2)]
         elif modo == "recta":
@@ -74,6 +84,24 @@ class Core:
         if self.estado == "PARADA" and self.t_est > 0.5 and abs(wz - self.sesgo) < 0.01:
             self.par_n += 1
             self.par_sum += wz
+
+    def tag(self, ident, dist, lat, giro):
+        """Una lectura de camara_apriltag: se usa solo en la parada y solo si es el tag de ese dock."""
+        if self.estado == "PARADA" and self.t_est > 0.5 and ident == self.dock + 1:
+            self.lecturas.append((dist, lat, giro))
+
+    def _reset_con_tag(self):
+        """Pose del robot respecto al dock (x adelante, y a la izquierda) desde la mediana de las lecturas."""
+        dist, lat, giro = np.median(np.array(self.lecturas), axis=0)
+        dth = -giro                                         # giro + = camara apunta a la derecha
+        xc = self.tag_dist - dist - self.cam_off * math.cos(dth)
+        yc = -lat - self.cam_off * math.sin(dth)
+        psi = round(self.th / (math.pi / 2)) * (math.pi / 2)   # rumbo con que llego al dock
+        xd, yd = self.docks[self.dock]
+        self.x = xd + math.cos(psi) * xc - math.sin(psi) * yc
+        self.y = yd + math.sin(psi) * xc + math.cos(psi) * yc
+        self.th = psi + dth
+        self.pits.append((self.dock, len(self.lecturas), xc, yc, dth))
 
     def odom(self, s):
         """s = avance acumulado segun /odom (m, con signo: + hacia adelante)."""
@@ -108,6 +136,7 @@ class Core:
             self.th0, self.obj, self.t_tol = self.th, arg, 0.0
         elif tipo == "PARADA":
             self.par_n, self.par_sum = 0, 0.0
+            self.lecturas = []
         elif tipo == "AVANZA":
             if self.modo == "recta":            # arg = largo (m)
                 L, self.rumbo = arg, self.th
@@ -153,9 +182,14 @@ class Core:
                 self.llegadas.append((self.dock, self.x, self.y, self.th))
                 if self.par_n > 25:                 # >= 1 s de muestras quietas
                     self.sesgo = self.par_sum / self.par_n
-                if self.reset_manual:               # como un reset de pose perfecto con el tag
+                if self.usar_tag and len(self.lecturas) >= 5:
+                    self._reset_con_tag()           # reset de pose con la camara
+                elif self.reset_manual:             # una persona lo puso sobre la cruz
                     self.x, self.y = self.docks[self.dock]
                     self.th = round(self.th / (math.pi / 2)) * (math.pi / 2)
+                    self.pits.append((self.dock, 0, 0.0, 0.0, 0.0))
+                else:
+                    self.pits.append((self.dock, 0, None, None, None))
                 self._siguiente()
         return v, w
 
@@ -165,7 +199,7 @@ def main(args=None):
     from rclpy.node import Node
     from nav_msgs.msg import Odometry
     from sensor_msgs.msg import Imu
-    from geometry_msgs.msg import Twist
+    from geometry_msgs.msg import Twist, PoseStamped
 
     class Ejecutor(Node):
         def __init__(self):
@@ -175,6 +209,7 @@ def main(args=None):
                 ("modo", "cuadrado"), ("vueltas", 1), ("lado", 2.0), ("linear_speed", d.v), ("max_angular", d.w_max),
                 ("cd", d.cd), ("ca", d.ca), ("freno", d.freno), ("t_parada", d.t_parada),
                 ("reset_manual", False), ("r_giro", d.r_giro), ("desvio", d.desvio),
+                ("usar_tag", True), ("cam_off", d.cam_off), ("tag_dist", d.tag_dist),
                 ("log_csv", "")])
             g = lambda n: self.get_parameter(n).value
             self.c = Core(modo=g("modo"), vueltas=int(g("vueltas")), lado=float(g("lado")),
@@ -182,7 +217,8 @@ def main(args=None):
                           w_max=float(g("max_angular")), cd=float(g("cd")), ca=float(g("ca")),
                           freno=float(g("freno")), t_parada=float(g("t_parada")),
                           reset_manual=bool(g("reset_manual")), r_giro=float(g("r_giro")),
-                          desvio=float(g("desvio")))
+                          desvio=float(g("desvio")), usar_tag=bool(g("usar_tag")),
+                          cam_off=float(g("cam_off")), tag_dist=float(g("tag_dist")))
             self.s = 0.0
             self.xy = None
             self.t_imu = None
@@ -195,6 +231,8 @@ def main(args=None):
                 self.log.writerow(["t", "estado", "x", "y", "th_deg", "s_odom", "v", "w", "wz"])
             self.create_subscription(Odometry, "/odom", self.on_odom, 10)
             self.create_subscription(Imu, "/imu", self.on_imu, 50)
+            self.create_subscription(PoseStamped, "/tag/pose", self.on_tag, 10)
+            self.pits_dichos = 0
             self.pub = self.create_publisher(Twist, "/cmd_vel", 10)
             self.create_timer(1.0 / 30.0, self.loop)
             self.reportado = 0
@@ -214,6 +252,14 @@ def main(args=None):
             self.xy = (p.x, p.y)
             self.c.odom(self.s)
             self.rx["odom"] = self.now()
+
+        def on_tag(self, m):
+            try:
+                ident = int(m.header.frame_id.replace("tag", ""))
+            except ValueError:
+                return
+            q = m.pose.orientation
+            self.c.tag(ident, m.pose.position.x, m.pose.position.y, 2 * math.atan2(q.z, q.w))
 
         def on_imu(self, m):
             t = self.now()
@@ -241,6 +287,16 @@ def main(args=None):
                 self.get_logger().info(f"LLEGADA E{k + 1}: cree x={x * 100:.1f} cm  y={y * 100:.1f} cm  "
                                        f"th={math.degrees(th):.1f} deg")
                 self.reportado += 1
+            while self.pits_dichos < len(self.c.pits):
+                k, n, dx, dy, dth = self.c.pits[self.pits_dichos]
+                if dx is None:
+                    self.get_logger().info(f"PIT E{k + 1}: sin tag (sigue con la pose creida)")
+                elif n == 0:
+                    self.get_logger().info(f"PIT E{k + 1}: reset manual")
+                else:
+                    self.get_logger().info(f"PIT E{k + 1}: tag {n} lecturas -> dx {dx * 100:+.1f} cm  "
+                                           f"dy {dy * 100:+.1f} cm  dth {math.degrees(dth):+.1f} deg")
+                self.pits_dichos += 1
             if self.c.estado == "FIN" and not self.fin_dicho:
                 self.get_logger().info(f"FIN. giro acumulado (giroscopio) = {math.degrees(self.c.th):.1f} deg, "
                                        f"avance /odom = {self.s * 100:.1f} cm, t = {self.c.t:.1f} s")
