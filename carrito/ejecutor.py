@@ -19,7 +19,7 @@ Uso (desde la carpeta final/ del robot):
     python3 ejecutor.py --ros-args -p modo:=cuadrado -p vueltas:=1 -p log_csv:=ej_cuad1.csv
     (lado del cuadrado o largo de la recta: -p lado:=1.5; por defecto 2.0 m como en la carrera)
     (-p reset_manual:=true -p t_parada:=20.0: en cada parada se pone el robot sobre la cruz, como un pit)
-    (-p r_giro:=0.06 -p desvio:=0.03: pivote adelantado al girar y corrimiento lateral por tramo, en m)
+    (-p r_giro:=0.055 -p desvio:=0.035: corrimiento lateral al girar y por tramo recto, en m)
 """
 import csv
 import math
@@ -46,7 +46,7 @@ class Core:
         self.freno, self.kp_giro, self.w_min, self.tol = freno, kp_giro, w_min, tol_giro
         self.kp_rumbo, self.t_parada, self.t_sesgo = kp_rumbo, t_parada, t_sesgo
         self.reset_manual = reset_manual        # en cada parada una persona pone el robot sobre la cruz
-        self.r_giro = r_giro                    # el robot gira sobre un punto r_giro (m) delante de su centro
+        self.r_giro = r_giro                    # al girar, el centro queda corrido r_giro (m) hacia afuera del giro
         self.desvio = desvio                    # corrimiento lateral a la derecha por tramo (m): se apunta a la izquierda
         if modo == "giro":
             self.plan = [("GIRA", math.pi / 2)]
@@ -137,9 +137,10 @@ class Core:
             self.t_tol = self.t_tol + dt if abs(e) < self.tol else 0.0
             if self.t_tol >= 0.2 or self.t_est > 15.0:
                 w = 0.0
-                # giro sobre un punto delante del centro: el centro termina a la derecha y atras
-                self.x += self.r_giro * (math.cos(self.th0) - math.cos(self.th))
-                self.y += self.r_giro * (math.sin(self.th0) - math.sin(self.th))
+                # el derrape al girar corre el centro hacia afuera del giro (a la derecha si giro a la izquierda)
+                frac = (self.th - self.th0) / (math.pi / 2)   # +1 en un giro de 90 grados a la izquierda
+                self.x += frac * self.r_giro * math.sin(self.th)
+                self.y -= frac * self.r_giro * math.cos(self.th)
                 self._siguiente()
         elif self.estado == "AVANZA":
             v = self.v
