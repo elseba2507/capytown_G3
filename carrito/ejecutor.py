@@ -20,6 +20,8 @@ del dock y la camara cam_off delante del centro del robot.
 v2.4: la posicion sale de la distancia y la direccion en que la camara ve el tag (estables). El rumbo es
 el promedio de giroscopio (+ lo que se desvio en el tramo) y giro del tag; si difieren mas de tol_coh
 (6 deg) se usa solo el giroscopio (un tag chico visto casi de frente a veces da la pose espejada).
+v2.5: el giro frena t_pred (0.5 s) antes, porque el robot reacciona ~0.4 s tarde; tolerancia 3 deg
+(la recta corrige el rumbo despues) y minimo 0.36 rad/s (con menos no arranca). Antes oscilaba 11-13 s.
 
 Topicos: suscribe /odom, /imu, /tag/pose · publica /cmd_vel
 Uso (desde la carpeta final/ del robot):
@@ -50,7 +52,7 @@ class Core:
     """Maquina de estados sin ROS: SESGO -> (GIRA -> AVANZA -> PARADA)* -> FIN."""
 
     def __init__(self, modo="cuadrado", vueltas=1, lado=2.0, v=0.10, w_max=0.5, cd=1.005, ca=1.03,
-                 freno=0.027, kp_giro=3.0, w_min=0.12, tol_giro=math.radians(1.0),
+                 freno=0.027, kp_giro=3.0, w_min=0.36, tol_giro=math.radians(3.0), t_pred=0.5,
                  kp_rumbo=2.0, t_parada=2.0, t_sesgo=2.0, reset_manual=False, r_giro=0.055, desvio=0.035,
                  usar_tag=True, cam_off=0.12, tag_dist=0.40, ref_tags=None,
                  reintentos=2, tol_pos=0.04, tol_ang=math.radians(6.0), retro=0.20,
@@ -58,6 +60,7 @@ class Core:
         self.modo, self.v, self.w_max, self.cd, self.ca = modo, v, w_max, cd, ca
         self.docks = [(lado * a, lado * b) for a, b in ESQUINAS]
         self.freno, self.kp_giro, self.w_min, self.tol = freno, kp_giro, w_min, tol_giro
+        self.t_pred, self.w_ahora = t_pred, 0.0   # el robot responde ~0.4 s tarde: se frena antes
         self.kp_rumbo, self.t_parada, self.t_sesgo = kp_rumbo, t_parada, t_sesgo
         self.reset_manual = reset_manual        # en cada parada una persona pone el robot sobre la cruz
         self.r_giro = r_giro                    # al girar, el centro queda corrido r_giro (m) hacia afuera del giro
@@ -95,7 +98,8 @@ class Core:
             self.sesgo_n += 1
             self.sesgo_sum += wz
             return
-        self.th += self.ca * (wz - self.sesgo) * dt
+        self.w_ahora = self.ca * (wz - self.sesgo)
+        self.th += self.w_ahora * dt
         # en la parada, con el robot quieto (sin tocarlo), el sesgo se vuelve a medir: deriva con la temperatura
         if self.estado == "PARADA" and self.t_est > 0.5 and abs(wz - self.sesgo) < 0.01:
             self.par_n += 1
@@ -210,11 +214,12 @@ class Core:
                 self._siguiente()
         elif self.estado == "GIRA":
             e = self.obj - (self.th - self.th0)
-            w = clamp(self.kp_giro * e, -self.w_max, self.w_max)
-            if abs(e) < self.tol:
-                w = 0.0                             # dentro de la tolerancia: quieto
+            ep = e - self.w_ahora * self.t_pred         # error que habra cuando el robot reaccione
+            w = clamp(self.kp_giro * ep, -self.w_max, self.w_max)
+            if abs(e) < self.tol and abs(self.w_ahora) < 0.05:
+                w = 0.0                             # dentro de la tolerancia y quieto
             elif abs(w) < self.w_min:
-                w = math.copysign(self.w_min, e)    # minimo para vencer el roce
+                w = math.copysign(self.w_min, ep)   # minimo para vencer el roce (arranca con ~0.31)
             self.t_tol = self.t_tol + dt if abs(e) < self.tol else 0.0
             if self.t_tol >= 0.2 or self.t_est > 15.0:
                 w = 0.0
@@ -280,6 +285,7 @@ def main(args=None):
                 ("reset_manual", False), ("r_giro", d.r_giro), ("desvio", d.desvio),
                 ("usar_tag", True), ("cam_off", d.cam_off), ("tag_dist", d.tag_dist), ("ref_tags", [0.0]),
                 ("reintentos", d.max_reint), ("tol_coh", math.degrees(d.tol_coh)),
+                ("w_min", d.w_min), ("tol_giro", math.degrees(d.tol)), ("t_pred", d.t_pred),
                 ("log_csv", "")])
             g = lambda n: self.get_parameter(n).value
             self.c = Core(modo=g("modo"), vueltas=int(g("vueltas")), lado=float(g("lado")),
@@ -290,7 +296,9 @@ def main(args=None):
                           desvio=float(g("desvio")), usar_tag=bool(g("usar_tag")),
                           cam_off=float(g("cam_off")), tag_dist=float(g("tag_dist")),
                           ref_tags=[float(v) for v in g("ref_tags")] if len(g("ref_tags")) >= 3 else None,
-                          reintentos=int(g("reintentos")), tol_coh=math.radians(float(g("tol_coh"))))
+                          reintentos=int(g("reintentos")), tol_coh=math.radians(float(g("tol_coh"))),
+                          w_min=float(g("w_min")), tol_giro=math.radians(float(g("tol_giro"))),
+                          t_pred=float(g("t_pred")))
             self.s = 0.0
             self.xy = None
             self.t_imu = None
