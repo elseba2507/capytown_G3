@@ -29,7 +29,7 @@ el resultado (si rechaza, lo vuelve a pedir hasta 2 veces), y publica eventos, v
 Sin mqtt funciona igual que v2.5. Necesita paho-mqtt solo si mqtt:=true.
 v3.1: recalibracion en cada pit tras un tramo largo (como pide el reto): cd segun cuanto recorrio de mas o
 de menos, ca segun cuanto se desvio el rumbo respecto al giro; filtro exponencial alfa 0.3 con paso
-maximo 0.03. Reintento mas corto (retrocede 12 cm, parada de 1.5 s). <log>_pits.csv: una fila por parada
+maximo 0.03 (ca: alfa 0.1 y paso 0.01, v3.2). Reintento mas corto (retrocede 12 cm, parada de 1.5 s). <log>_pits.csv: una fila por parada
 con error antes y despues del acople, tiempo de pit, reintentos y escalas.
 
 Topicos: suscribe /odom, /imu, /tag/pose · publica /cmd_vel
@@ -68,7 +68,7 @@ class Core:
                  usar_tag=True, cam_off=0.12, tag_dist=0.40, ref_tags=None,
                  reintentos=2, tol_pos=0.04, tol_ang=math.radians(6.0), retro=0.12,
                  tol_coh=math.radians(6.0), estacion=False, t_estacion=30.0, rechazos=2,
-                 alfa=0.3, paso_cal=0.03, t_par_reint=1.5):
+                 alfa=0.3, paso_cal=0.03, t_par_reint=1.5, alfa_ca=0.1, paso_ca=0.01):
         self.modo, self.v, self.w_max, self.cd, self.ca = modo, v, w_max, cd, ca
         self.docks = [(lado * a, lado * b) for a, b in ESQUINAS]
         self.freno, self.kp_giro, self.w_min, self.tol = freno, kp_giro, w_min, tol_giro
@@ -92,8 +92,10 @@ class Core:
         self.eventos = []                       # ("pit_ok" | "reintento" | "sin_respuesta", estacion)
         self.vueltas = []                       # numero de vuelta cerrada (al terminar el pit en E1)
         self.alfa, self.paso_cal = alfa, paso_cal   # recalibracion: filtro exponencial con paso limitado
+        self.alfa_ca, self.paso_ca = alfa_ca, paso_ca   # ca mas lento: su medicion depende del giro del tag (ruidoso)
         self.t_par_reint = t_par_reint          # parada mas corta despues de un reintento de acople
         self.giro_tramo = 0.0                   # giro creido al empezar el ultimo tramo largo
+        self.err_creencia = None                # error de la pose creida antes del reset (m)
         self.cals = []                          # (dock, cd, ca, cd_medido, ca_medido) en cada recalibracion
         self.en_pit, self.t_freno, self.pit_reg, self.reint_pit = False, 0.0, None, 0
         self.pits_reg = []                      # una fila por parada (para pits.csv)
@@ -171,12 +173,13 @@ class Core:
             h = hg
             self.dudas.append((self.dock, math.degrees(ht), math.degrees(ht - hg)))
         xc, yc = pose(h)
+        self.err_creencia = math.hypot(xc - xc_creido, yc - yc_creido)   # cuanto se habia equivocado la odometria
         if self.L_tramo > 1.0 and self.alfa > 0:           # recalibracion con el tramo que termino
             cd_m = self.cd * (self.L_tramo + xc - xc_creido) / self.L_tramo     # recorrio de mas o de menos
             dth = norm(psi + h - th_creido)                 # el rumbo real difiere del creido
             ca_m = self.ca * (self.giro_tramo + dth) / self.giro_tramo if abs(self.giro_tramo) > 0.8 else self.ca
             self.cd += self.alfa * clamp(cd_m - self.cd, -self.paso_cal, self.paso_cal)
-            self.ca += self.alfa * clamp(ca_m - self.ca, -self.paso_cal, self.paso_cal)
+            self.ca += self.alfa_ca * clamp(ca_m - self.ca, -self.paso_ca, self.paso_ca)
             self.cals.append((self.dock, self.cd, self.ca, cd_m, ca_m))
         self.x = xd + math.cos(psi) * xc - math.sin(psi) * yc
         self.y = yd + math.sin(psi) * xc + math.cos(psi) * yc
@@ -284,8 +287,8 @@ class Core:
                 if self.usar_tag and len(self.lecturas) >= 5:
                     self._reset_con_tag()           # reset de pose con la camara
                     _, _, ex, ey, eth = self.pits[-1]
-                    if self.pit_reg is None:        # error de llegada (antes del acople)
-                        self.pit_reg = [math.hypot(ex, ey), eth]
+                    if self.pit_reg is None:        # error de llegada (antes del acople) y error de la pose creida
+                        self.pit_reg = [math.hypot(ex, ey), eth, self.err_creencia]
                     fuera = math.hypot(ex, ey) > self.tol_pos or abs(eth) > self.tol_ang
                     if fuera and self.reint < self.max_reint:   # acople fino: retrocede, apunta, avanza, orienta
                         self.reint += 1
@@ -330,11 +333,12 @@ class Core:
 
     def _salir_pit(self):
         k, n, ex, ey, eth = self.pits[-1] if self.pits else (None, 0, None, None, None)
-        antes = self.pit_reg or [None, None]
+        antes = self.pit_reg or [None, None, None]
         despues = [math.hypot(ex, ey), eth] if (k == self.dock and ex is not None) else [None, None]
         self.pits_reg.append(dict(vuelta=len(self.vueltas) + 1, estacion=self.dock + 1, t_llegada=self.t_freno,
                                   t_pit=self.t - self.t_freno, err_antes=antes[0], ang_antes=antes[1],
                                   err_despues=despues[0], ang_despues=despues[1], reintentos=self.reint_pit,
+                                  err_odom=antes[2],
                                   cd=self.cd, ca=self.ca))
         self.en_pit, self.pit_reg, self.reint_pit = False, None, 0
         self.rech = 0
@@ -444,7 +448,7 @@ def main(args=None):
                 ("w_min", d.w_min), ("tol_giro", math.degrees(d.tol)), ("t_pred", d.t_pred),
                 ("mqtt", False), ("broker", "localhost"), ("puerto", 1883), ("equipo", 8),
                 ("t_estacion", d.t_estacion), ("alfa", d.alfa), ("retro", d.retro),
-                ("t_par_reint", d.t_par_reint),
+                ("t_par_reint", d.t_par_reint), ("alfa_ca", d.alfa_ca),
                 ("log_csv", "")])
             g = lambda n: self.get_parameter(n).value
             self.c = Core(modo=g("modo"), vueltas=int(g("vueltas")), lado=float(g("lado")),
@@ -459,7 +463,8 @@ def main(args=None):
                           w_min=float(g("w_min")), tol_giro=math.radians(float(g("tol_giro"))),
                           t_pred=float(g("t_pred")), estacion=bool(g("mqtt")),
                           t_estacion=float(g("t_estacion")), alfa=float(g("alfa")),
-                          retro=float(g("retro")), t_par_reint=float(g("t_par_reint")))
+                          retro=float(g("retro")), t_par_reint=float(g("t_par_reint")),
+                          alfa_ca=float(g("alfa_ca")))
             self.enlace = None
             if g("mqtt"):                       # carrera: espera la largada y pide el pit a la estacion
                 import os
@@ -484,7 +489,8 @@ def main(args=None):
                 self.fp = open(g("log_csv").replace(".csv", "") + "_pits.csv", "w", newline="")
                 self.pits_csv = csv.writer(self.fp)
                 self.pits_csv.writerow(["vuelta", "estacion", "t_llegada", "t_pit", "err_antes_cm", "ang_antes_deg",
-                                        "err_despues_cm", "ang_despues_deg", "reintentos", "cd", "ca"])
+                                        "err_despues_cm", "ang_despues_deg", "reintentos", "cd", "ca",
+                                        "err_odometria_cm"])
             self.cals_dichas = 0
             self.pitsreg_dichos = 0
             self.create_subscription(Odometry, "/odom", self.on_odom, 10)
@@ -607,7 +613,7 @@ def main(args=None):
                     self.pits_csv.writerow([r["vuelta"], r["estacion"], f"{r['t_llegada']:.1f}", f"{r['t_pit']:.1f}",
                                             f(r["err_antes"], 100), f(r["ang_antes"], 57.29578),
                                             f(r["err_despues"], 100), f(r["ang_despues"], 57.29578),
-                                            r["reintentos"], f"{r['cd']:.4f}", f"{r['ca']:.4f}"])
+                                            r["reintentos"], f"{r['cd']:.4f}", f"{r['ca']:.4f}", f(r["err_odom"], 100)])
                     self.fp.flush()
                 self.get_logger().info(f"PIT E{r['estacion']} terminado: {r['t_pit']:.1f} s, error {f(r['err_antes'], 100)} -> "
                                        f"{f(r['err_despues'], 100)} cm, reintentos {r['reintentos']}")
