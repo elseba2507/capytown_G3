@@ -27,6 +27,10 @@ v3.0 (carrera, -p mqtt:=true): espera la largada de Race Control, se detiene con
 broker (vigilante), en cada pit pide el cambio de pieza a la estacion (solicitud con la pose) y espera
 el resultado (si rechaza, lo vuelve a pedir hasta 2 veces), y publica eventos, vueltas y telemetria.
 Sin mqtt funciona igual que v2.5. Necesita paho-mqtt solo si mqtt:=true.
+v3.1: recalibracion en cada pit tras un tramo largo (como pide el reto): cd segun cuanto recorrio de mas o
+de menos, ca segun cuanto se desvio el rumbo respecto al giro; filtro exponencial alfa 0.3 con paso
+maximo 0.03. Reintento mas corto (retrocede 12 cm, parada de 1.5 s). <log>_pits.csv: una fila por parada
+con error antes y despues del acople, tiempo de pit, reintentos y escalas.
 
 Topicos: suscribe /odom, /imu, /tag/pose · publica /cmd_vel
 Uso (desde la carpeta final/ del robot):
@@ -62,8 +66,9 @@ class Core:
                  freno=0.027, kp_giro=3.0, w_min=0.36, tol_giro=math.radians(3.0), t_pred=0.5,
                  kp_rumbo=2.0, t_parada=2.0, t_sesgo=2.0, reset_manual=False, r_giro=0.055, desvio=0.035,
                  usar_tag=True, cam_off=0.12, tag_dist=0.40, ref_tags=None,
-                 reintentos=2, tol_pos=0.04, tol_ang=math.radians(6.0), retro=0.20,
-                 tol_coh=math.radians(6.0), estacion=False, t_estacion=30.0, rechazos=2):
+                 reintentos=2, tol_pos=0.04, tol_ang=math.radians(6.0), retro=0.12,
+                 tol_coh=math.radians(6.0), estacion=False, t_estacion=30.0, rechazos=2,
+                 alfa=0.3, paso_cal=0.03, t_par_reint=1.5):
         self.modo, self.v, self.w_max, self.cd, self.ca = modo, v, w_max, cd, ca
         self.docks = [(lado * a, lado * b) for a, b in ESQUINAS]
         self.freno, self.kp_giro, self.w_min, self.tol = freno, kp_giro, w_min, tol_giro
@@ -86,6 +91,12 @@ class Core:
         self.respuesta = None                   # None esperando, True ok, False rechazo (lo pone el nodo)
         self.eventos = []                       # ("pit_ok" | "reintento" | "sin_respuesta", estacion)
         self.vueltas = []                       # numero de vuelta cerrada (al terminar el pit en E1)
+        self.alfa, self.paso_cal = alfa, paso_cal   # recalibracion: filtro exponencial con paso limitado
+        self.t_par_reint = t_par_reint          # parada mas corta despues de un reintento de acople
+        self.giro_tramo = 0.0                   # giro creido al empezar el ultimo tramo largo
+        self.cals = []                          # (dock, cd, ca, cd_medido, ca_medido) en cada recalibracion
+        self.en_pit, self.t_freno, self.pit_reg, self.reint_pit = False, 0.0, None, 0
+        self.pits_reg = []                      # una fila por parada (para pits.csv)
         self.dudas = []                         # (dock, dth_tag_deg, dif_deg) giros del tag no usados
         self.L_tramo = 0.0                      # largo del ultimo tramo AVANZA hacia un dock
         self.reint = 0                          # reintentos de acople hechos en este dock
@@ -148,8 +159,10 @@ class Core:
             return self.cam_off + dx - self.cam_off * math.cos(h), dy - self.cam_off * math.sin(h)
 
         hg = norm(self.th - psi)                            # rumbo segun el giroscopio
+        th_creido = self.th
+        xc_creido = math.cos(psi) * (self.x - xd) + math.sin(psi) * (self.y - yd)
+        yc_creido = -math.sin(psi) * (self.x - xd) + math.cos(psi) * (self.y - yd)
         if self.L_tramo > 1.0:                              # tramo largo: el lateral dice cuanto se torcio
-            yc_creido = -math.sin(psi) * (self.x - xd) + math.cos(psi) * (self.y - yd)
             hg += (pose(hg)[1] - yc_creido) / self.L_tramo
         ht = -(giro - g0)                                   # rumbo segun el giro del tag
         if abs(ht - hg) <= self.tol_coh:
@@ -158,6 +171,13 @@ class Core:
             h = hg
             self.dudas.append((self.dock, math.degrees(ht), math.degrees(ht - hg)))
         xc, yc = pose(h)
+        if self.L_tramo > 1.0 and self.alfa > 0:           # recalibracion con el tramo que termino
+            cd_m = self.cd * (self.L_tramo + xc - xc_creido) / self.L_tramo     # recorrio de mas o de menos
+            dth = norm(psi + h - th_creido)                 # el rumbo real difiere del creido
+            ca_m = self.ca * (self.giro_tramo + dth) / self.giro_tramo if abs(self.giro_tramo) > 0.8 else self.ca
+            self.cd += self.alfa * clamp(cd_m - self.cd, -self.paso_cal, self.paso_cal)
+            self.ca += self.alfa * clamp(ca_m - self.ca, -self.paso_cal, self.paso_cal)
+            self.cals.append((self.dock, self.cd, self.ca, cd_m, ca_m))
         self.x = xd + math.cos(psi) * xc - math.sin(psi) * yc
         self.y = yd + math.sin(psi) * xc + math.cos(psi) * yc
         self.th = psi + h
@@ -190,6 +210,7 @@ class Core:
             xd, yd = self.docks[arg]
             phi = norm(math.atan2(yd - self.y, xd - self.x) - self.th)
             L = math.hypot(xd - self.x, yd - self.y)
+            self.giro_tramo = phi
             self.plan[:0] = [("GIRA", phi), ("AVANZA", arg), ("PARADA", arg)]
             return self._siguiente()
         if tipo == "APUNTA":                    # girar hacia el dock desde donde esta
@@ -205,6 +226,8 @@ class Core:
         elif tipo == "PARADA":
             self.par_n, self.par_sum = 0, 0.0
             self.lecturas = []
+            if not self.en_pit:                 # el robot frena en el dock: empieza el pit
+                self.en_pit, self.t_freno, self.pit_reg = True, self.t, None
         elif tipo == "AVANZA":
             if self.modo == "recta":            # arg = largo (m)
                 L, self.rumbo = arg, self.th
@@ -254,16 +277,19 @@ class Core:
                 v = w = 0.0
                 self._siguiente()
         elif self.estado == "PARADA":
-            if self.t_est >= self.t_parada:       # ya quieto: esta es la llegada creida
+            if self.t_est >= (self.t_par_reint if self.reint else self.t_parada):   # ya quieto: llegada creida
                 self.llegadas.append((self.dock, self.x, self.y, self.th))
                 if self.par_n > 25:                 # >= 1 s de muestras quietas
                     self.sesgo = self.par_sum / self.par_n
                 if self.usar_tag and len(self.lecturas) >= 5:
                     self._reset_con_tag()           # reset de pose con la camara
                     _, _, ex, ey, eth = self.pits[-1]
+                    if self.pit_reg is None:        # error de llegada (antes del acople)
+                        self.pit_reg = [math.hypot(ex, ey), eth]
                     fuera = math.hypot(ex, ey) > self.tol_pos or abs(eth) > self.tol_ang
                     if fuera and self.reint < self.max_reint:   # acople fino: retrocede, apunta, avanza, orienta
                         self.reint += 1
+                        self.reint_pit += 1
                         self.acoples.append((self.dock, self.reint, math.hypot(ex, ey) * 100, math.degrees(eth)))
                         psi = round(self.th / (math.pi / 2)) * (math.pi / 2)
                         self.plan[:0] = [("RETROCEDE", self.retro), ("APUNTA", self.dock),
@@ -303,6 +329,14 @@ class Core:
         self.respuesta, self.estado, self.t_est = None, "ESTACION", 0.0
 
     def _salir_pit(self):
+        k, n, ex, ey, eth = self.pits[-1] if self.pits else (None, 0, None, None, None)
+        antes = self.pit_reg or [None, None]
+        despues = [math.hypot(ex, ey), eth] if (k == self.dock and ex is not None) else [None, None]
+        self.pits_reg.append(dict(vuelta=len(self.vueltas) + 1, estacion=self.dock + 1, t_llegada=self.t_freno,
+                                  t_pit=self.t - self.t_freno, err_antes=antes[0], ang_antes=antes[1],
+                                  err_despues=despues[0], ang_despues=despues[1], reintentos=self.reint_pit,
+                                  cd=self.cd, ca=self.ca))
+        self.en_pit, self.pit_reg, self.reint_pit = False, None, 0
         self.rech = 0
         if self.modo == "cuadrado" and self.dock == 0:
             self.vueltas.append(len(self.vueltas) + 1)  # el pit en E1 cierra la vuelta
@@ -409,7 +443,8 @@ def main(args=None):
                 ("reintentos", d.max_reint), ("tol_coh", math.degrees(d.tol_coh)),
                 ("w_min", d.w_min), ("tol_giro", math.degrees(d.tol)), ("t_pred", d.t_pred),
                 ("mqtt", False), ("broker", "localhost"), ("puerto", 1883), ("equipo", 8),
-                ("t_estacion", d.t_estacion),
+                ("t_estacion", d.t_estacion), ("alfa", d.alfa), ("retro", d.retro),
+                ("t_par_reint", d.t_par_reint),
                 ("log_csv", "")])
             g = lambda n: self.get_parameter(n).value
             self.c = Core(modo=g("modo"), vueltas=int(g("vueltas")), lado=float(g("lado")),
@@ -423,7 +458,8 @@ def main(args=None):
                           reintentos=int(g("reintentos")), tol_coh=math.radians(float(g("tol_coh"))),
                           w_min=float(g("w_min")), tol_giro=math.radians(float(g("tol_giro"))),
                           t_pred=float(g("t_pred")), estacion=bool(g("mqtt")),
-                          t_estacion=float(g("t_estacion")))
+                          t_estacion=float(g("t_estacion")), alfa=float(g("alfa")),
+                          retro=float(g("retro")), t_par_reint=float(g("t_par_reint")))
             self.enlace = None
             if g("mqtt"):                       # carrera: espera la largada y pide el pit a la estacion
                 import os
@@ -445,6 +481,12 @@ def main(args=None):
                 self.f = open(g("log_csv"), "w", newline="")
                 self.log = csv.writer(self.f)
                 self.log.writerow(["t", "estado", "x", "y", "th_deg", "s_odom", "v", "w", "wz"])
+                self.fp = open(g("log_csv").replace(".csv", "") + "_pits.csv", "w", newline="")
+                self.pits_csv = csv.writer(self.fp)
+                self.pits_csv.writerow(["vuelta", "estacion", "t_llegada", "t_pit", "err_antes_cm", "ang_antes_deg",
+                                        "err_despues_cm", "ang_despues_deg", "reintentos", "cd", "ca"])
+            self.cals_dichas = 0
+            self.pitsreg_dichos = 0
             self.create_subscription(Odometry, "/odom", self.on_odom, 10)
             self.create_subscription(Imu, "/imu", self.on_imu, 50)
             self.create_subscription(PoseStamped, "/tag/pose", self.on_tag, 10)
@@ -554,6 +596,22 @@ def main(args=None):
                 self.get_logger().info(f"PIT E{k + 1}: giro del tag dudoso ({a:+.1f} deg, difiere {d:+.1f} deg del "
                                        f"giroscopio) -> rumbo solo con giroscopio")
                 self.dudas_dichas += 1
+            while self.cals_dichas < len(self.c.cals):
+                k, cd, ca, cdm, cam = self.c.cals[self.cals_dichas]
+                self.get_logger().info(f"CALIBRACION E{k + 1}: cd {cd:.4f} (medido {cdm:.4f})  ca {ca:.4f} (medido {cam:.4f})")
+                self.cals_dichas += 1
+            while self.pitsreg_dichos < len(self.c.pits_reg):
+                r = self.c.pits_reg[self.pitsreg_dichos]
+                f = lambda v, k=1.0, d=1: "" if v is None else f"{v * k:.{d}f}"
+                if self.log:
+                    self.pits_csv.writerow([r["vuelta"], r["estacion"], f"{r['t_llegada']:.1f}", f"{r['t_pit']:.1f}",
+                                            f(r["err_antes"], 100), f(r["ang_antes"], 57.29578),
+                                            f(r["err_despues"], 100), f(r["ang_despues"], 57.29578),
+                                            r["reintentos"], f"{r['cd']:.4f}", f"{r['ca']:.4f}"])
+                    self.fp.flush()
+                self.get_logger().info(f"PIT E{r['estacion']} terminado: {r['t_pit']:.1f} s, error {f(r['err_antes'], 100)} -> "
+                                       f"{f(r['err_despues'], 100)} cm, reintentos {r['reintentos']}")
+                self.pitsreg_dichos += 1
             while self.pits_dichos < len(self.c.pits):
                 k, n, dx, dy, dth = self.c.pits[self.pits_dichos]
                 if dx is None:
@@ -582,6 +640,7 @@ def main(args=None):
             pass
         if node.log:
             node.f.close()
+            node.fp.close()
 
 
 if __name__ == "__main__":

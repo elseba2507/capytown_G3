@@ -14,7 +14,7 @@ def corre(reint, sem, ruido_deg=1.5):
     for _ in range(int(900/dt)):
         v, w = c.update(dt); t += dt
         if c.estado == "GIRA" and prev != "GIRA": extra = 1 + rng.normal(0, math.radians(ruido_deg)/(math.pi/2))
-        if c.estado == "PARADA" and abs(c.t_est - 2.9) < dt/2: ultimo = (c.dock, x, y)
+        if c.estado == "PARADA" and abs(c.t_est - 1.4) < dt/2: ultimo = (c.dock, x, y)
         if prev == "PARADA" and c.estado not in ("PARADA", "RETROCEDE"):
             k, xr, yr = ultimo; finales.append(round(math.hypot(xr - docks[k][0], yr - docks[k][1])*100, 1))
         if c.estado == "PARADA" and c.t_est > 0.5:
