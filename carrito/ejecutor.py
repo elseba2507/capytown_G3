@@ -23,6 +23,11 @@ el promedio de giroscopio (+ lo que se desvio en el tramo) y giro del tag; si di
 v2.5: el giro frena t_pred (0.5 s) antes, porque el robot reacciona ~0.4 s tarde; tolerancia 3 deg
 (la recta corrige el rumbo despues) y minimo 0.36 rad/s (con menos no arranca). Antes oscilaba 11-13 s.
 
+v3.0 (carrera, -p mqtt:=true): espera la largada de Race Control, se detiene con bandera roja o sin
+broker (vigilante), en cada pit pide el cambio de pieza a la estacion (solicitud con la pose) y espera
+el resultado (si rechaza, lo vuelve a pedir hasta 2 veces), y publica eventos, vueltas y telemetria.
+Sin mqtt funciona igual que v2.5. Necesita paho-mqtt solo si mqtt:=true.
+
 Topicos: suscribe /odom, /imu, /tag/pose · publica /cmd_vel
 Uso (desde la carpeta final/ del robot):
     python3 ejecutor.py --ros-args -p modo:=giro  -p log_csv:=ej_giro1.csv
@@ -31,9 +36,11 @@ Uso (desde la carpeta final/ del robot):
     (lado del cuadrado o largo de la recta: -p lado:=1.5; por defecto 2.0 m como en la carrera)
     (-p reset_manual:=true -p t_parada:=20.0: en cada parada se pone el robot sobre la cruz, como un pit)
     (r_giro 0.055 y desvio 0.035 por defecto: corrimiento lateral al girar y por tramo, medidos el 30/11)
+    carrera: ... -p mqtt:=true -p broker:=10.42.0.1 -p equipo:=8   (clave MQTT en GRANPRIX_MQTT_CLAVE)
 """
 import csv
 import math
+import time
 
 import numpy as np
 
@@ -56,7 +63,7 @@ class Core:
                  kp_rumbo=2.0, t_parada=2.0, t_sesgo=2.0, reset_manual=False, r_giro=0.055, desvio=0.035,
                  usar_tag=True, cam_off=0.12, tag_dist=0.40, ref_tags=None,
                  reintentos=2, tol_pos=0.04, tol_ang=math.radians(6.0), retro=0.20,
-                 tol_coh=math.radians(6.0)):
+                 tol_coh=math.radians(6.0), estacion=False, t_estacion=30.0, rechazos=2):
         self.modo, self.v, self.w_max, self.cd, self.ca = modo, v, w_max, cd, ca
         self.docks = [(lado * a, lado * b) for a, b in ESQUINAS]
         self.freno, self.kp_giro, self.w_min, self.tol = freno, kp_giro, w_min, tol_giro
@@ -73,6 +80,12 @@ class Core:
         self.pits = []                          # (dock, n, dx, dy, dth) medidos con el tag
         self.max_reint, self.tol_pos, self.tol_ang, self.retro = reintentos, tol_pos, tol_ang, retro
         self.tol_coh = tol_coh                  # maxima diferencia de rumbo camara vs giroscopio
+        self.estacion, self.t_estacion = estacion, t_estacion   # con carrera: esperar a la estacion en el pit
+        self.max_rech, self.rech = rechazos, 0  # la estacion puede rechazar: se vuelve a pedir hasta 2 veces
+        self.pedido = None                      # solicitud por enviar a la estacion: (estacion, dx, dy, dth_deg)
+        self.respuesta = None                   # None esperando, True ok, False rechazo (lo pone el nodo)
+        self.eventos = []                       # ("pit_ok" | "reintento" | "sin_respuesta", estacion)
+        self.vueltas = []                       # numero de vuelta cerrada (al terminar el pit en E1)
         self.dudas = []                         # (dock, dth_tag_deg, dif_deg) giros del tag no usados
         self.L_tramo = 0.0                      # largo del ultimo tramo AVANZA hacia un dock
         self.reint = 0                          # reintentos de acople hechos en este dock
@@ -264,8 +277,117 @@ class Core:
                     self.pits.append((self.dock, 0, 0.0, 0.0, 0.0))
                 else:
                     self.pits.append((self.dock, 0, None, None, None))
-                self._siguiente()
+                self._fin_pit()
+        elif self.estado == "ESTACION":           # quieto hasta que la estacion cambie la pieza
+            if self.respuesta is True:
+                self.eventos.append(("pit_ok", self.dock + 1))
+                self._salir_pit()
+            elif self.respuesta is False and self.rech < self.max_rech:
+                self.rech += 1                      # rechazo: no es intervencion, se vuelve a pedir
+                self.eventos.append(("reintento", self.dock + 1))
+                self._fin_pit()
+            elif self.respuesta is False or self.t_est > self.t_estacion:
+                self.eventos.append(("sin_respuesta", self.dock + 1))
+                self._salir_pit()
         return v, w
+
+    def _fin_pit(self):
+        """Acople terminado. Con carrera: pedir el cambio de pieza a la estacion y esperar."""
+        if not self.estacion:
+            return self._salir_pit()
+        xd, yd = self.docks[self.dock]
+        psi = round(self.th / (math.pi / 2)) * (math.pi / 2)
+        dx, dy = self.x - xd, self.y - yd           # pose respecto al dock, en el marco del robot llegando
+        self.pedido = (self.dock + 1, math.cos(psi) * dx + math.sin(psi) * dy,
+                       -math.sin(psi) * dx + math.cos(psi) * dy, math.degrees(norm(self.th - psi)))
+        self.respuesta, self.estado, self.t_est = None, "ESTACION", 0.0
+
+    def _salir_pit(self):
+        self.rech = 0
+        if self.modo == "cuadrado" and self.dock == 0:
+            self.vueltas.append(len(self.vueltas) + 1)  # el pit en E1 cierra la vuelta
+        self._siguiente()
+
+
+class Enlace:
+    """Conexion MQTT con la carrera (contrato del curso, docs/arquitectura/00-contrato-mqtt.md). Sin ROS.
+
+    Lee:      granprix/carrera/estado (fase, equipos), granprix/carrera/bandera, granprix/eqNN/turno,
+              granprix/estacion/+/resultado
+    Publica:  granprix/estacion/N/solicitud, granprix/eqNN/evento, /vuelta, /telemetria
+    El robot solo se mueve si hay enlace con el broker, la fase es "carrera", el equipo esta en la
+    tanda y no hay bandera roja (vigilante: sin broker el robot se queda quieto).
+    """
+
+    def __init__(self, host, puerto, equipo, usuario=None, clave=None):
+        import paho.mqtt.client as mqtt
+        self.equipo, self.base = equipo, f"granprix/eq{equipo:02d}"
+        self.fase, self.equipos, self.bandera, self.autorizado = None, [], "verde", True
+        self.resultados = {}                    # estacion -> ok (el ultimo que llego para este equipo)
+        self.cli = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"carrito{equipo:02d}")
+        if usuario:
+            self.cli.username_pw_set(usuario, clave)
+        self.cli.on_connect = self._conectado
+        self.cli.on_message = self._mensaje
+        self.cli.reconnect_delay_set(1, 2)
+        self.cli.connect_async(host, puerto, keepalive=1)   # ping cada 1 s: se nota rapido si el broker cae
+        self.cli.loop_start()
+
+    def _conectado(self, cli, ud, flags, rc, props=None):
+        for t in ("granprix/carrera/estado", "granprix/carrera/bandera", f"{self.base}/turno",
+                  "granprix/estacion/+/resultado"):
+            cli.subscribe(t, qos=1)
+
+    def _mensaje(self, cli, ud, m):
+        import json
+        try:
+            d = json.loads(m.payload)
+        except ValueError:
+            return
+        if m.topic == "granprix/carrera/estado":
+            self.fase, self.equipos = d.get("fase"), d.get("equipos", [])
+        elif m.topic == "granprix/carrera/bandera":
+            self.bandera = d.get("bandera", "verde")
+        elif m.topic == f"{self.base}/turno":
+            self.autorizado = bool(d.get("autorizado", False))
+        elif m.topic.endswith("/resultado") and d.get("equipo") == self.equipo:
+            self.resultados[int(m.topic.split("/")[2])] = bool(d.get("ok"))
+
+    def conectado(self):
+        return self.cli.is_connected()
+
+    def motivo_quieto(self):
+        """None si puede moverse; si no, el motivo."""
+        if not self.conectado():
+            return "sin enlace con el broker"
+        if self.bandera == "roja" or self.fase == "roja":
+            return "bandera roja"
+        if self.fase != "carrera" or self.equipo not in self.equipos or not self.autorizado:
+            return f"esperando la largada (fase={self.fase})"
+        return None
+
+    def _pub(self, topico, qos=1, **campos):
+        import json
+        import time
+        self.cli.publish(topico, json.dumps({"v": 1, "ts": time.time(), "equipo": self.equipo, **campos}), qos=qos)
+
+    def solicitud(self, estacion, dx, dy, dth):
+        self.resultados.pop(estacion, None)
+        self._pub(f"granprix/estacion/{estacion}/solicitud", dock=estacion,
+                  pose={"dx": round(dx, 4), "dy": round(dy, 4), "dth": round(dth, 2)})
+
+    def tomar_resultado(self, estacion):
+        return self.resultados.pop(estacion, None)
+
+    def evento(self, tipo, estacion):
+        self._pub(f"{self.base}/evento", tipo=tipo, estacion=estacion)
+
+    def vuelta(self, numero, t_inicio, t_fin):
+        self._pub(f"{self.base}/vuelta", numero=numero, t_inicio=t_inicio, t_fin=t_fin, estaciones=[2, 3, 4, 1])
+
+    def telemetria(self, x, y, th_deg, v):
+        self._pub(f"{self.base}/telemetria", qos=0, pose={"x": round(x, 3), "y": round(y, 3),
+                  "th": round(th_deg, 1)}, velocidad=round(v, 3))
 
 
 def main(args=None):
@@ -286,6 +408,8 @@ def main(args=None):
                 ("usar_tag", True), ("cam_off", d.cam_off), ("tag_dist", d.tag_dist), ("ref_tags", [0.0]),
                 ("reintentos", d.max_reint), ("tol_coh", math.degrees(d.tol_coh)),
                 ("w_min", d.w_min), ("tol_giro", math.degrees(d.tol)), ("t_pred", d.t_pred),
+                ("mqtt", False), ("broker", "localhost"), ("puerto", 1883), ("equipo", 8),
+                ("t_estacion", d.t_estacion),
                 ("log_csv", "")])
             g = lambda n: self.get_parameter(n).value
             self.c = Core(modo=g("modo"), vueltas=int(g("vueltas")), lado=float(g("lado")),
@@ -298,7 +422,19 @@ def main(args=None):
                           ref_tags=[float(v) for v in g("ref_tags")] if len(g("ref_tags")) >= 3 else None,
                           reintentos=int(g("reintentos")), tol_coh=math.radians(float(g("tol_coh"))),
                           w_min=float(g("w_min")), tol_giro=math.radians(float(g("tol_giro"))),
-                          t_pred=float(g("t_pred")))
+                          t_pred=float(g("t_pred")), estacion=bool(g("mqtt")),
+                          t_estacion=float(g("t_estacion")))
+            self.enlace = None
+            if g("mqtt"):                       # carrera: espera la largada y pide el pit a la estacion
+                import os
+                eq = int(g("equipo"))
+                self.enlace = Enlace(g("broker"), int(g("puerto")), eq, usuario=f"carrito{eq:02d}",
+                                     clave=os.environ.get("GRANPRIX_MQTT_CLAVE"))
+            self.quieto_dicho = None
+            self.n_loop = 0
+            self.eventos_dichos = 0
+            self.vueltas_dichas = 0
+            self.t_vuelta = None
             self.s = 0.0
             self.xy = None
             self.t_imu = None
@@ -352,14 +488,53 @@ def main(args=None):
             self.t_imu = t
             self.rx["imu"] = t
 
+        def carrera(self, v):
+            """Solicitudes, resultados, eventos, vueltas y telemetria por MQTT."""
+            c, e = self.c, self.enlace
+            if c.pedido:
+                est, dx, dy, dth = c.pedido
+                e.solicitud(est, dx, dy, dth)
+                self.get_logger().info(f"SOLICITUD estacion {est}: dx {dx * 100:+.1f} cm  dy {dy * 100:+.1f} cm  "
+                                       f"dth {dth:+.1f} deg -> esperando el cambio de pieza")
+                c.pedido = None
+            if c.estado == "ESTACION" and c.respuesta is None:
+                r = e.tomar_resultado(c.dock + 1)
+                if r is not None:
+                    self.get_logger().info(f"RESULTADO estacion {c.dock + 1}: {'ok' if r else 'rechazo'}")
+                    c.respuesta = r
+            while self.eventos_dichos < len(c.eventos):
+                tipo, est = c.eventos[self.eventos_dichos]
+                if tipo == "sin_respuesta":
+                    self.get_logger().info(f"PIT estacion {est}: sin respuesta valida, sigue")
+                else:
+                    e.evento(tipo, est)
+                self.eventos_dichos += 1
+            while self.vueltas_dichas < len(c.vueltas):
+                ahora = time.time()
+                e.vuelta(c.vueltas[self.vueltas_dichas], self.t_vuelta, ahora)
+                self.get_logger().info(f"VUELTA {c.vueltas[self.vueltas_dichas]} cerrada: {ahora - self.t_vuelta:.1f} s")
+                self.t_vuelta = ahora
+                self.vueltas_dichas += 1
+            self.n_loop += 1
+            if self.n_loop % 6 == 0:                # 5 Hz
+                e.telemetria(c.x, c.y, math.degrees(c.th), v)
+
         def loop(self):
             t = self.now()
             cmd = Twist()
             vivos = all(r is not None and t - r < 0.5 for r in self.rx.values())
-            if vivos and self.c.estado != "FIN":
+            quieto = self.enlace.motivo_quieto() if self.enlace else None
+            if quieto != self.quieto_dicho and self.c.estado != "FIN":
+                self.get_logger().info(f"DETENIDO: {quieto}" if quieto else "EN MARCHA")
+                self.quieto_dicho = quieto
+            if vivos and quieto is None and self.c.estado != "FIN":
+                if self.t_vuelta is None:
+                    self.t_vuelta = time.time()     # largada: empieza la vuelta 1
                 v, w = self.c.update(1.0 / 30.0)
                 cmd.linear.x, cmd.angular.z = float(v), float(w)
             self.pub.publish(cmd)
+            if self.enlace:
+                self.carrera(cmd.linear.x)
             if self.log:
                 c = self.c
                 self.log.writerow([f"{c.t:.3f}", c.estado, f"{c.x:.4f}", f"{c.y:.4f}",
