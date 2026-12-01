@@ -5,7 +5,7 @@ Corre en la laptop (o en la Raspberry) y se conecta al broker (broker_prueba.py 
 - Publica la tanda (retenido) con el equipo y la fase; se cambia por teclado.
 - Las 4 estaciones contestan cada solicitud: si la pose esta en tolerancia (<= 4 cm y <= 6 deg)
   "cambian la pieza" en t_cambio segundos y dicen ok; si no, rechazan al instante.
-- Muestra las solicitudes, eventos, vueltas y (cada 2 s) la telemetria del carrito.
+- Muestra las solicitudes, eventos, vueltas y (cada 5 s) la telemetria del carrito.
 
     python carrera_prueba.py --host 10.42.0.1 --equipo 8
 
@@ -81,7 +81,7 @@ def main():
         if t.endswith("/solicitud"):
             threading.Thread(target=atender, args=(int(t.split("/")[2]), d), daemon=True).start()
         elif t.endswith("/telemetria"):
-            if time.time() - estado["t_tele"] > 2.0:
+            if time.time() - estado["t_tele"] > 5.0:
                 estado["t_tele"] = time.time()
                 print(f"[tele] pose {d.get('pose')}  v {d.get('velocidad')}")
         elif t.endswith("/evento"):
@@ -96,7 +96,7 @@ def main():
     print(__doc__.split("Teclas")[1].strip())
     try:
         while True:
-            k = input().strip().lower()
+            k = input().strip().lower()[-1:]    # la ultima letra: la telemetria puede mezclarse al escribir
             if k == "c":
                 tanda("carrera")
             elif k == "r":
