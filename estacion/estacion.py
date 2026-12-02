@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Programa de estacion (JetCobot) - capytown_G3. Un solo programa, el rol va por parametro.
+
+    E1 carga A      E2 cambia A por B      E3 cambia B por C      E4 descarga C
+
+Espera la solicitud del carrito por MQTT (granprix/estacion/N/solicitud), revisa que la pose este
+en tolerancia (<= 4 cm y <= 6 deg), hace el cambio de pieza con las posiciones enseñadas, responde
+en granprix/estacion/N/resultado y publica su estado (libre, intercambiando, falla) retenido.
+Antes de que llegue el carrito se "prepara" (E1 ya tiene el cubo en la mano encima de la cuna),
+asi el pit del brazo dura menos.
+
+    python3 estacion.py --rol 2 --broker localhost            # brazo real
+    python3 estacion.py --rol 2 --broker localhost --sim      # sin brazo (prueba)
+"""
+import argparse
+import json
+import math
+import threading
+import time
+
+import paho.mqtt.client as mqtt
+
+# Posiciones enseñadas con los deslizadores (angulos J1..J6, grados). 2/12, Sebastian.
+POSES = {
+    "CASA":          [0.9, -0.6, -0.8, -1.1, 0.7, -45.4],
+    "SOBRE_BANDEJA": [1.9, -47.8, -49.4, 17.4, 0.0, -45.7],
+    "BANDEJA":       [1.9, -56.1, -49.4, 17.6, 0.1, -45.7],
+    "SOBRE_CUNA":    [91.2, -49.1, -0.6, -1.2, -0.6, -45.7],
+    "CUNA":          [91.1, -49.1, -13.5, -1.2, -0.6, -45.7],      # soltar en la cuna
+    "TOMAR_CUNA":    [94.8, -47.4, -12.7, -2.5, 0.0, -46.0],       # sacar de la cuna
+    "PASO_CUNA":     [94.8, -30.0, -12.7, -2.5, 0.0, -46.0],       # subir antes de girar (cables)
+    "SOBRE_RECEP":   [19.2, -73.8, -1.6, -2.5, 1.0, -46.0],
+    "RECEP":         [19.3, -79.4, -1.6, -2.5, 1.3, -46.0],
+}
+ABIERTA, CERRADA = 100, 10
+PIEZA_TRAE = {1: None, 2: "A", 3: "B", 4: "C"}      # lo que el carrito trae a cada estacion
+PIEZA_DEJA = {1: "A", 2: "B", 3: "C", 4: None}      # lo que la estacion le deja
+
+
+class BrazoSim:
+    """Para probar sin JetCobot: solo espera un poco en cada movimiento."""
+    def send_angles(self, a, v): time.sleep(0.6)
+    def get_angles(self): return self.ultimo
+    def set_gripper_value(self, v, s): pass
+    def power_on(self): pass
+    ultimo = None
+
+
+class Estacion:
+    def __init__(self, a):
+        self.rol, self.vel, self.equipo = a.rol, a.vel, a.equipo
+        self.base = f"granprix/estacion/{a.rol}"
+        if a.sim:
+            self.mc = BrazoSim()
+        else:
+            from pymycobot.mycobot import MyCobot
+            self.mc = MyCobot(a.puerto, 1000000)
+            time.sleep(0.5)
+        self.mc.power_on()
+        time.sleep(1)
+        self.ocupada = False
+        self.cli = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"estacion{a.rol}")
+        self.cli.will_set(f"{self.base}/estado", json.dumps({"v": 1, "estado": "OFFLINE"}), qos=1, retain=True)
+        self.cli.on_connect = lambda c, u, f, rc, p=None: c.subscribe(f"{self.base}/solicitud", qos=1)
+        self.cli.on_message = self.mensaje
+        self.cli.connect(a.broker, 1883, keepalive=5)
+        self.cli.loop_start()
+        self.estado("libre")
+        self.ir("CASA")
+        self.preparar()
+        print(f"estacion E{self.rol} lista (broker {a.broker})", flush=True)
+
+    # ---- movimientos ----
+    def ir(self, nombre, tol=3.0, t_max=8.0):
+        objetivo = POSES[nombre]
+        self.mc.send_angles(objetivo, self.vel)
+        if isinstance(self.mc, BrazoSim):
+            self.mc.ultimo = objetivo
+            return
+        t0 = time.time()
+        while time.time() - t0 < t_max:
+            time.sleep(0.15)
+            a = self.mc.get_angles()
+            if isinstance(a, list) and len(a) == 6 and max(abs(x - y) for x, y in zip(a, objetivo)) < tol:
+                return
+        print(f"  aviso: {nombre} no llego en {t_max} s", flush=True)
+
+    def pinza(self, valor, espera=0.6):
+        self.mc.set_gripper_value(valor, 80)
+        time.sleep(espera)
+
+    def tomar(self, lugar):
+        self.pinza(ABIERTA, 0.3)
+        self.ir("SOBRE_" + lugar); self.ir(lugar)
+        self.pinza(CERRADA)
+        self.ir("SOBRE_" + lugar)
+
+    def dejar(self, lugar):
+        self.ir("SOBRE_" + lugar); self.ir(lugar)
+        self.pinza(ABIERTA)
+        self.ir("SOBRE_" + lugar)
+
+    def sacar_de_cuna(self):
+        self.pinza(ABIERTA, 0.3)
+        self.ir("SOBRE_CUNA"); self.ir("TOMAR_CUNA")
+        self.pinza(CERRADA)
+        self.ir("PASO_CUNA")
+
+    def preparar(self):
+        """Antes de que llegue el carrito (no cuenta en el pit)."""
+        if self.rol == 1:
+            self.tomar("BANDEJA"); self.ir("SOBRE_CUNA")   # espera con el cubo A en la mano
+        else:
+            self.pinza(ABIERTA, 0.3); self.ir("SOBRE_CUNA")
+
+    def pit(self):
+        if self.rol == 1:
+            self.dejar("CUNA")
+        elif self.rol in (2, 3):
+            self.sacar_de_cuna(); self.dejar("RECEP")
+            self.tomar("BANDEJA"); self.dejar("CUNA")
+        else:
+            self.sacar_de_cuna(); self.dejar("RECEP")
+
+    # ---- mensajes ----
+    def estado(self, e):
+        self.cli.publish(f"{self.base}/estado", json.dumps({"v": 1, "ts": time.time(), "estado": e}),
+                         qos=1, retain=True)
+
+    def resultado(self, d, ok, t_pit, motivo=""):
+        msg = {"v": 1, "ts": time.time(), "equipo": d.get("equipo"), "id": d.get("id"), "ok": ok,
+               "pieza_recibida": PIEZA_TRAE[self.rol] if ok else None,
+               "pieza_entregada": PIEZA_DEJA[self.rol] if ok else None, "t_pit": round(t_pit, 2)}
+        if motivo:
+            msg["motivo"] = motivo
+        self.cli.publish(f"{self.base}/resultado", json.dumps(msg), qos=1)
+
+    def mensaje(self, cli, ud, m):
+        try:
+            d = json.loads(m.payload)
+        except ValueError:
+            return
+        if self.equipo and d.get("equipo") != self.equipo:
+            return                                        # solo el equipo con turno
+        p = d.get("pose", {})
+        err, ang = math.hypot(p.get("dx", 9), p.get("dy", 9)) * 100, abs(p.get("dth", 99))
+        print(f"SOLICITUD equipo {d.get('equipo')}: dx {p.get('dx', 0) * 100:+.1f} cm  dy {p.get('dy', 0) * 100:+.1f} cm"
+              f"  dth {p.get('dth', 0):+.1f} deg", flush=True)
+        if self.ocupada:
+            return
+        if err > 4.0 or ang > 6.0:
+            print(f"  RECHAZO: fuera de tolerancia ({err:.1f} cm, {ang:.1f} deg)", flush=True)
+            self.resultado(d, False, 0.0, "fuera de tolerancia")
+            return
+        threading.Thread(target=self.atender, args=(d,), daemon=True).start()
+
+    def atender(self, d):
+        self.ocupada = True
+        self.estado("intercambiando")
+        t0 = time.time()
+        try:
+            self.pit()
+            t = time.time() - t0
+            self.resultado(d, True, t)
+            self.estado("libre")
+            print(f"  ok, pit del brazo {t:.1f} s", flush=True)
+        except Exception as e:
+            self.resultado(d, False, time.time() - t0, str(e))
+            self.estado("falla")
+            print(f"  FALLA: {e}", flush=True)
+        self.ocupada = False
+        self.preparar()                                   # listo para la siguiente vuelta
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--rol", type=int, required=True, choices=[1, 2, 3, 4])
+    ap.add_argument("--broker", default="localhost")
+    ap.add_argument("--equipo", type=int, default=8, help="0 = acepta cualquier equipo")
+    ap.add_argument("--puerto", default="/dev/ttyUSB0")
+    ap.add_argument("--vel", type=int, default=75)
+    ap.add_argument("--sim", action="store_true")
+    est = Estacion(ap.parse_args())
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        est.estado("OFFLINE")
+        time.sleep(0.3)
