@@ -20,15 +20,17 @@ import time
 
 import paho.mqtt.client as mqtt
 
-# Posiciones enseñadas con los deslizadores (angulos J1..J6, grados). 2/12, Sebastian.
+# Posiciones enseñadas con los deslizadores (angulos J1..J6, grados).
+# Bandeja y recepcion: 2/12 (Sebastian). Cuna: 3/12 (Nahim), con el brazo a 29 cm del centro
+# del dock y la cuna a 11 cm del centro del carro, a ~10 cm de alto.
 POSES = {
-    "CASA":          [0.9, -0.6, -0.8, -1.1, 0.7, -45.4],
+    "CASA":          [0.2, 0.0, -0.5, -1.0, -0.5, -44.1],
     "SOBRE_BANDEJA": [1.9, -47.8, -49.4, 17.4, 0.0, -45.7],
     "BANDEJA":       [1.9, -56.1, -49.4, 17.6, 0.1, -45.7],
-    "SOBRE_CUNA":    [91.2, -49.1, -0.6, -1.2, -0.6, -45.7],
-    "CUNA":          [91.1, -49.1, -13.5, -1.2, -0.6, -45.7],      # soltar en la cuna
-    "TOMAR_CUNA":    [94.8, -47.4, -12.7, -2.5, 0.0, -46.0],       # sacar de la cuna
-    "PASO_CUNA":     [94.8, -30.0, -12.7, -2.5, 0.0, -46.0],       # subir antes de girar (cables)
+    "SOBRE_CUNA":    [127.1, -4.3, -56.6, -36.4, 4.4, -5.4],     # 3,5 cm sobre la cuna
+    "CUNA":          [127.2, 3.1, -87.4, -10.0, 4.3, -5.4],      # pinza alrededor del cubo
+    "TOMAR_CUNA":    [127.2, 3.1, -87.4, -10.0, 4.3, -5.4],      # = CUNA
+    "PASO_CUNA":     [127.1, -4.7, -36.5, -37.5, 4.7, -5.4],     # 8 cm sobre la cuna, espera aqui
     "SOBRE_RECEP":   [19.2, -73.8, -1.6, -2.5, 1.0, -46.0],
     "RECEP":         [19.3, -79.4, -1.6, -2.5, 1.3, -46.0],
 }
@@ -109,9 +111,10 @@ class Estacion:
     def preparar(self):
         """Antes de que llegue el carrito (no cuenta en el pit)."""
         if self.rol == 1:
-            self.tomar("BANDEJA"); self.ir("SOBRE_CUNA")   # espera con el cubo A en la mano
+            self.tomar("BANDEJA"); self.ir("PASO_CUNA")    # espera con el cubo A en la mano
         else:
-            self.pinza(ABIERTA, 0.3); self.ir("SOBRE_CUNA")
+            self.pinza(ABIERTA, 0.3); self.ir("PASO_CUNA")
+        # espera ALTO (8 cm): la cuna llega con el carro y no debe chocar con la pinza
 
     def pit(self):
         if self.rol == 1:
