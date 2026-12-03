@@ -31,6 +31,7 @@ v3.1: recalibracion en cada pit tras un tramo largo (como pide el reto): cd segu
 de menos, ca segun cuanto se desvio el rumbo respecto al giro; filtro exponencial alfa 0.3 con paso
 maximo 0.03 (ca: alfa 0.1 y paso 0.01, v3.2). Reintento mas corto (retrocede 12 cm, parada de 1.5 s). <log>_pits.csv: una fila por parada
 con error antes y despues del acople, tiempo de pit, reintentos y escalas.
+v3.3: con mqtt, antes de salir pide el pit de carga en E1 (la estacion 1 pone la pieza A).
 
 Topicos: suscribe /odom, /imu, /tag/pose · publica /cmd_vel
 Uso (desde la carpeta final/ del robot):
@@ -96,6 +97,7 @@ class Core:
         self.t_par_reint = t_par_reint          # parada mas corta despues de un reintento de acople
         self.giro_tramo = 0.0                   # giro creido al empezar el ultimo tramo largo
         self.err_creencia = None                # error de la pose creida antes del reset (m)
+        self.inicial = False                    # pit de carga en E1 antes de la largada
         self.cals = []                          # (dock, cd, ca, cd_medido, ca_medido) en cada recalibracion
         self.en_pit, self.t_freno, self.pit_reg, self.reint_pit = False, 0.0, None, 0
         self.pits_reg = []                      # una fila por parada (para pits.csv)
@@ -250,7 +252,12 @@ class Core:
         if self.estado == "SESGO":
             if self.t_est >= self.t_sesgo and self.s_prev is not None:
                 self.sesgo = self.sesgo_sum / max(1, self.sesgo_n)
-                self._siguiente()
+                if self.estacion and self.modo == "cuadrado":   # largada: E1 carga la pieza A antes de salir
+                    self.dock, self.inicial = 0, True
+                    self.en_pit, self.t_freno, self.pit_reg = True, self.t, None
+                    self._fin_pit()
+                else:
+                    self._siguiente()
         elif self.estado == "GIRA":
             e = self.obj - (self.th - self.th0)
             ep = e - self.w_ahora * self.t_pred         # error que habra cuando el robot reaccione
@@ -342,8 +349,9 @@ class Core:
                                   cd=self.cd, ca=self.ca))
         self.en_pit, self.pit_reg, self.reint_pit = False, None, 0
         self.rech = 0
-        if self.modo == "cuadrado" and self.dock == 0:
+        if self.modo == "cuadrado" and self.dock == 0 and not self.inicial:
             self.vueltas.append(len(self.vueltas) + 1)  # el pit en E1 cierra la vuelta
+        self.inicial = False
         self._siguiente()
 
 

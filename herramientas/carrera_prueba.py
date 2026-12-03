@@ -8,6 +8,7 @@ Corre en la laptop (o en la Raspberry) y se conecta al broker (broker_prueba.py 
 - Muestra las solicitudes, eventos, vueltas y (cada 5 s) la telemetria del carrito.
 
     python carrera_prueba.py --host 10.42.0.1 --equipo 8
+    python carrera_prueba.py --host 10.42.0.1 --sin 2      # la estacion 2 es el JetCobot real
 
 Teclas (y Enter):  c = largada (fase carrera)   r = bandera roja   v = bandera verde
                    x = la proxima solicitud se rechaza   f = fin   q = salir
@@ -31,6 +32,7 @@ def main():
     ap.add_argument("--puerto", type=int, default=1883)
     ap.add_argument("--equipo", type=int, default=8)
     ap.add_argument("--t_cambio", type=float, default=3.0, help="segundos que tarda el 'brazo'")
+    ap.add_argument("--sin", type=int, nargs="*", default=[], help="estaciones con brazo real (no se simulan)")
     a = ap.parse_args()
     eq, estado = a.equipo, {"fase": "pendiente", "rechazar": False, "t_tele": 0.0}
 
@@ -66,9 +68,11 @@ def main():
     def conectado(c, ud, flags, rc, props=None):
         print(f"[race] conectado al broker {a.host}:{a.puerto}")
         c.subscribe("granprix/estacion/+/solicitud", qos=1)
+        c.subscribe("granprix/estacion/+/resultado", qos=1)
         c.subscribe(f"granprix/eq{eq:02d}/#", qos=1)
         for n in (1, 2, 3, 4):
-            est_estado(n, "ESPERANDO")
+            if n not in a.sin:
+                est_estado(n, "ESPERANDO")
         cli.publish(f"granprix/eq{eq:02d}/turno", msg(autorizado=True, tanda="prueba"), qos=1, retain=True)
         tanda(estado["fase"])
 
@@ -78,7 +82,11 @@ def main():
         except ValueError:
             return
         t = m.topic
-        if t.endswith("/solicitud"):
+        if t.endswith("/solicitud") and int(t.split("/")[2]) in a.sin:
+            print(f"[est {t.split('/')[2]}] (brazo real) solicitud: {d.get('pose')}")
+        elif t.endswith("/resultado") and int(t.split("/")[2]) in a.sin:
+            print(f"[est {t.split('/')[2]}] (brazo real) resultado: ok={d.get('ok')} t_pit={d.get('t_pit')}")
+        elif t.endswith("/solicitud"):
             threading.Thread(target=atender, args=(int(t.split("/")[2]), d), daemon=True).start()
         elif t.endswith("/telemetria"):
             if time.time() - estado["t_tele"] > 5.0:
