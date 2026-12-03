@@ -35,6 +35,9 @@ POSES = {
     "RECEP":         [19.3, -79.4, -1.6, -2.5, 1.3, -46.0],
 }
 ABIERTA, CERRADA = 100, 10
+# Tolerancia de llegada (grados). Exacta solo donde la pinza abre o cierra; en las posiciones
+# "de paso" se manda la siguiente antes de frenar del todo (el pit dura menos).
+EXACTA, PASO = 3.0, 12.0
 PIEZA_TRAE = {1: None, 2: "A", 3: "B", 4: "C"}      # lo que el carrito trae a cada estacion
 PIEZA_DEJA = {1: "A", 2: "B", 3: "C", 4: None}      # lo que la estacion le deja
 
@@ -61,6 +64,7 @@ class Estacion:
         self.mc.power_on()
         time.sleep(1)
         self.ocupada = False
+        self.tiempos = []
         self.cli = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"estacion{a.rol}")
         self.cli.will_set(f"{self.base}/estado", json.dumps({"v": 1, "estado": "OFFLINE"}), qos=1, retain=True)
         self.cli.on_connect = lambda c, u, f, rc, p=None: c.subscribe(f"{self.base}/solicitud", qos=1)
@@ -73,8 +77,9 @@ class Estacion:
         print(f"estacion E{self.rol} lista (broker {a.broker})", flush=True)
 
     # ---- movimientos ----
-    def ir(self, nombre, tol=3.0, t_max=8.0):
+    def ir(self, nombre, tol=EXACTA, t_max=8.0):
         objetivo = POSES[nombre]
+        t_ini = time.time()
         self.mc.send_angles(objetivo, self.vel)
         if isinstance(self.mc, BrazoSim):
             self.mc.ultimo = objetivo
@@ -84,29 +89,34 @@ class Estacion:
             time.sleep(0.15)
             a = self.mc.get_angles()
             if isinstance(a, list) and len(a) == 6 and max(abs(x - y) for x, y in zip(a, objetivo)) < tol:
+                self.tiempos.append(f"{nombre} {time.time() - t_ini:.1f}")
                 return
         print(f"  aviso: {nombre} no llego en {t_max} s", flush=True)
 
-    def pinza(self, valor, espera=0.6):
+    def pinza(self, valor, espera=0.45):
         self.mc.set_gripper_value(valor, 80)
         time.sleep(espera)
 
     def tomar(self, lugar):
-        self.pinza(ABIERTA, 0.3)
-        self.ir("SOBRE_" + lugar); self.ir(lugar)
+        self.pinza(ABIERTA, 0)
+        self.ir("SOBRE_" + lugar, PASO); self.ir(lugar)
         self.pinza(CERRADA)
-        self.ir("SOBRE_" + lugar)
+        self.ir("SOBRE_" + lugar, 8.0)
 
     def dejar(self, lugar):
-        self.ir("SOBRE_" + lugar); self.ir(lugar)
+        self.ir("SOBRE_" + lugar, PASO); self.ir(lugar)
         self.pinza(ABIERTA)
-        self.ir("SOBRE_" + lugar)
+        self.ir("SOBRE_" + lugar, 6.0)       # la pinza ya salio del cubo
+
+    def soltar_en_recep(self):
+        self.ir("SOBRE_RECEP")               # lo suelta desde ~2 cm: no hace falta bajar
+        self.pinza(ABIERTA, 0.3)
 
     def sacar_de_cuna(self):
-        self.pinza(ABIERTA, 0.3)
-        self.ir("SOBRE_CUNA"); self.ir("TOMAR_CUNA")
+        self.pinza(ABIERTA, 0)
+        self.ir("SOBRE_CUNA", PASO); self.ir("TOMAR_CUNA")
         self.pinza(CERRADA)
-        self.ir("PASO_CUNA")
+        self.ir("PASO_CUNA", PASO)
 
     def preparar(self):
         """Antes de que llegue el carrito (no cuenta en el pit)."""
@@ -120,10 +130,10 @@ class Estacion:
         if self.rol == 1:
             self.dejar("CUNA")
         elif self.rol in (2, 3):
-            self.sacar_de_cuna(); self.dejar("RECEP")
+            self.sacar_de_cuna(); self.soltar_en_recep()
             self.tomar("BANDEJA"); self.dejar("CUNA")
         else:
-            self.sacar_de_cuna(); self.dejar("RECEP")
+            self.sacar_de_cuna(); self.soltar_en_recep()
 
     # ---- mensajes ----
     def estado(self, e):
@@ -161,12 +171,13 @@ class Estacion:
         self.ocupada = True
         self.estado("intercambiando")
         t0 = time.time()
+        self.tiempos = []
         try:
             self.pit()
             t = time.time() - t0
             self.resultado(d, True, t)
             self.estado("libre")
-            print(f"  ok, pit del brazo {t:.1f} s", flush=True)
+            print(f"  ok, pit del brazo {t:.1f} s   ({', '.join(self.tiempos)})", flush=True)
         except Exception as e:
             self.resultado(d, False, time.time() - t0, str(e))
             self.estado("falla")
@@ -181,7 +192,7 @@ if __name__ == "__main__":
     ap.add_argument("--broker", default="localhost")
     ap.add_argument("--equipo", type=int, default=8, help="0 = acepta cualquier equipo")
     ap.add_argument("--puerto", default="/dev/ttyUSB0")
-    ap.add_argument("--vel", type=int, default=75)
+    ap.add_argument("--vel", type=int, default=100)
     ap.add_argument("--sim", action="store_true")
     est = Estacion(ap.parse_args())
     try:
