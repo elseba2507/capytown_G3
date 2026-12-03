@@ -93,37 +93,37 @@ class Estacion:
                 return
         print(f"  aviso: {nombre} no llego en {t_max} s", flush=True)
 
-    def pinza(self, valor, espera=0.45):
+    def pinza(self, valor, espera):
+        # El brazo pierde una orden que llega pegada a la de la pinza: siempre una pausa despues.
         self.mc.set_gripper_value(valor, 80)
-        time.sleep(espera)
+        time.sleep(max(espera, 0.15))
 
-    def tomar(self, lugar):
-        self.pinza(ABIERTA, 0)
+    def tomar(self, lugar):                  # llega con la pinza ya abierta
         self.ir("SOBRE_" + lugar, PASO); self.ir(lugar)
-        self.pinza(CERRADA)
+        self.pinza(CERRADA, 0.6)
         self.ir("SOBRE_" + lugar, 8.0)
 
     def dejar(self, lugar):
         self.ir("SOBRE_" + lugar, PASO); self.ir(lugar)
-        self.pinza(ABIERTA)
+        self.pinza(ABIERTA, 0.4)
         self.ir("SOBRE_" + lugar, 6.0)       # la pinza ya salio del cubo
 
     def soltar_en_recep(self):
         self.ir("SOBRE_RECEP")               # lo suelta desde ~2 cm: no hace falta bajar
         self.pinza(ABIERTA, 0.3)
 
-    def sacar_de_cuna(self):
-        self.pinza(ABIERTA, 0)
+    def sacar_de_cuna(self):                 # preparar ya dejo la pinza abierta
         self.ir("SOBRE_CUNA", PASO); self.ir("TOMAR_CUNA")
-        self.pinza(CERRADA)
+        self.pinza(CERRADA, 0.6)
         self.ir("PASO_CUNA", PASO)
 
     def preparar(self):
         """Antes de que llegue el carrito (no cuenta en el pit)."""
+        self.pinza(ABIERTA, 0.4)
         if self.rol == 1:
             self.tomar("BANDEJA"); self.ir("PASO_CUNA")    # espera con el cubo A en la mano
         else:
-            self.pinza(ABIERTA, 0.3); self.ir("PASO_CUNA")
+            self.ir("PASO_CUNA")
         # espera ALTO (8 cm): la cuna llega con el carro y no debe chocar con la pinza
 
     def pit(self):
