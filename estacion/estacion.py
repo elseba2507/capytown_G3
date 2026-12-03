@@ -84,11 +84,18 @@ class Estacion:
         if isinstance(self.mc, BrazoSim):
             self.mc.ultimo = objetivo
             return
-        t0 = time.time()
+        t0, previo = time.time(), None
         while time.time() - t0 < t_max:
-            time.sleep(0.15)
+            time.sleep(0.1)
             a = self.mc.get_angles()
-            if isinstance(a, list) and len(a) == 6 and max(abs(x - y) for x, y in zip(a, objetivo)) < tol:
+            if not (isinstance(a, list) and len(a) == 6):
+                continue
+            dif = max(abs(x - y) for x, y in zip(a, objetivo))
+            quieto = previo is not None and max(abs(x - y) for x, y in zip(a, previo)) < 0.3
+            previo = a
+            # de paso: basta acercarse. Exacta (abre/cierra pinza): ademas tiene que estar QUIETO,
+            # a 100 de velocidad a 3 grados todavia va bajando y agarraba el cubo muy arriba.
+            if (tol > EXACTA and dif < tol) or (tol <= EXACTA and dif < tol and quieto):
                 self.tiempos.append(f"{nombre} {time.time() - t_ini:.1f}")
                 return
         print(f"  aviso: {nombre} no llego en {t_max} s", flush=True)
