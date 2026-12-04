@@ -31,6 +31,9 @@ POSES = {
     "CUNA":          [127.2, 3.1, -87.4, -10.0, 4.3, -5.4],      # pinza alrededor del cubo
     "TOMAR_CUNA":    [127.2, 3.1, -87.4, -10.0, 4.3, -5.4],      # = CUNA
     "PASO_CUNA":     [127.1, -4.7, -36.5, -37.5, 4.7, -5.4],     # 8 cm sobre la cuna, espera aqui
+    # soltar el cubo nuevo mas arriba de CUNA (entre CUNA y SOBRE_CUNA, que esta 3,5 cm arriba)
+    "CUNA_1CM":      [127.2, 0.9, -78.2, -17.9, 4.3, -5.4],      # ~1 cm sobre CUNA
+    "CUNA_2CM":      [127.1, -1.3, -68.9, -25.8, 4.4, -5.4],     # ~2 cm sobre CUNA
     "SOBRE_RECEP":   [19.2, -73.8, -1.6, -2.5, 1.0, -46.0],
     "RECEP":         [19.3, -79.4, -1.6, -2.5, 1.3, -46.0],
 }
@@ -53,7 +56,7 @@ class BrazoSim:
 
 class Estacion:
     def __init__(self, a):
-        self.rol, self.vel, self.equipo = a.rol, a.vel, a.equipo
+        self.a, self.rol, self.vel, self.equipo = a, a.rol, a.vel, a.equipo
         self.base = f"granprix/estacion/{a.rol}"
         if a.sim:
             self.mc = BrazoSim()
@@ -111,7 +114,10 @@ class Estacion:
         self.ir("SOBRE_" + lugar, 8.0)
 
     def dejar(self, lugar):
-        self.ir("SOBRE_" + lugar, PASO); self.ir(lugar)
+        destino = lugar
+        if lugar == "CUNA" and self.a.alto_cuna:          # --alto_cuna 1 o 2: suelta mas arriba
+            destino = f"CUNA_{self.a.alto_cuna}CM"
+        self.ir("SOBRE_" + lugar, PASO); self.ir(destino)
         self.pinza(ABIERTA, 0.4)
         self.ir("SOBRE_" + lugar, 6.0)       # la pinza ya salio del cubo
 
@@ -201,6 +207,8 @@ if __name__ == "__main__":
     ap.add_argument("--puerto", default="/dev/ttyUSB0")
     ap.add_argument("--vel", type=int, default=100)
     ap.add_argument("--sim", action="store_true")
+    ap.add_argument("--alto_cuna", type=int, default=0, choices=[0, 1, 2],
+                    help="cm mas arriba de CUNA donde suelta el cubo nuevo (0 = en CUNA)")
     est = Estacion(ap.parse_args())
     try:
         while True:
