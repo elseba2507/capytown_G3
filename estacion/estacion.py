@@ -32,6 +32,9 @@ POSES = {
     "TOMAR_CUNA":    [127.2, 3.1, -87.4, -10.0, 4.3, -5.4],      # = CUNA
     "PASO_CUNA":     [127.1, -4.7, -36.5, -37.5, 4.7, -5.4],     # 8 cm sobre la cuna, espera aqui
     # soltar el cubo nuevo mas arriba de CUNA (entre CUNA y SOBRE_CUNA, que esta 3,5 cm arriba)
+    # tomar el cubo de la bandeja mas arriba de BANDEJA (SOBRE_BANDEJA esta ~3,5 cm arriba)
+    "BANDEJA_1CM":   [1.9, -53.6, -49.4, 17.5, 0.1, -45.7],      # ~1 cm sobre BANDEJA
+    "BANDEJA_2CM":   [1.9, -51.1, -49.4, 17.5, 0.0, -45.7],      # ~2 cm sobre BANDEJA
     "CUNA_1CM":      [127.2, 0.9, -78.2, -17.9, 4.3, -5.4],      # ~1 cm sobre CUNA
     "CUNA_2CM":      [127.1, -1.3, -68.9, -25.8, 4.4, -5.4],     # ~2 cm sobre CUNA
     "SOBRE_RECEP":   [19.2, -73.8, -1.6, -2.5, 1.0, -46.0],
@@ -57,7 +60,8 @@ class BrazoSim:
 class Estacion:
     def __init__(self, a):
         self.a, self.rol, self.vel, self.equipo = a, a.rol, a.vel, a.equipo
-        self.base = f"granprix/estacion/{a.rol}"
+        self.num = a.num or a.rol             # numero de estacion que escucha (por defecto = rol)
+        self.base = f"granprix/estacion/{self.num}"
         if a.sim:
             self.mc = BrazoSim()
         else:
@@ -77,7 +81,7 @@ class Estacion:
         self.estado("libre")
         self.ir("CASA")
         self.preparar()
-        print(f"estacion E{self.rol} lista (broker {a.broker})", flush=True)
+        print(f"estacion E{self.num} lista, rol {self.rol} (broker {a.broker})", flush=True)
 
     # ---- movimientos ----
     def ir(self, nombre, tol=EXACTA, t_max=8.0):
@@ -109,7 +113,10 @@ class Estacion:
         time.sleep(max(espera, 0.15))
 
     def tomar(self, lugar):                  # llega con la pinza ya abierta
-        self.ir("SOBRE_" + lugar, PASO); self.ir(lugar)
+        destino = lugar
+        if lugar == "BANDEJA" and self.a.alto_bandeja:    # --alto_bandeja 1 o 2: agarra mas arriba
+            destino = f"BANDEJA_{self.a.alto_bandeja}CM"
+        self.ir("SOBRE_" + lugar, PASO); self.ir(destino)
         self.pinza(CERRADA, 0.6)
         self.ir("SOBRE_" + lugar, 8.0)
 
@@ -207,6 +214,10 @@ if __name__ == "__main__":
     ap.add_argument("--puerto", default="/dev/ttyUSB0")
     ap.add_argument("--vel", type=int, default=100)
     ap.add_argument("--sim", action="store_true")
+    ap.add_argument("--alto_bandeja", type=int, default=0, choices=[0, 1, 2],
+                    help="cm mas arriba de BANDEJA donde agarra el cubo (0 = en BANDEJA)")
+    ap.add_argument("--num", type=int, default=0, choices=[0, 1, 2, 3, 4],
+                    help="numero de estacion que escucha si no es el del rol (prueba: --rol 2 --num 1)")
     ap.add_argument("--alto_cuna", type=int, default=0, choices=[0, 1, 2],
                     help="cm mas arriba de CUNA donde suelta el cubo nuevo (0 = en CUNA)")
     est = Estacion(ap.parse_args())
