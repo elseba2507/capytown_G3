@@ -109,7 +109,7 @@ class Estacion:
 
     def pinza(self, valor, espera):
         # El brazo pierde una orden que llega pegada a la de la pinza: siempre una pausa despues.
-        self.mc.set_gripper_value(valor, 80)
+        self.mc.set_gripper_value(valor, 100)          # pinza a maxima velocidad
         time.sleep(max(espera, 0.15))
 
     def tomar(self, lugar):                  # llega con la pinza ya abierta
@@ -117,7 +117,7 @@ class Estacion:
         if lugar == "BANDEJA" and self.a.alto_bandeja:    # --alto_bandeja 1 o 2: agarra mas arriba
             destino = f"BANDEJA_{self.a.alto_bandeja}CM"
         self.ir("SOBRE_" + lugar, PASO); self.ir(destino)
-        self.pinza(CERRADA, 0.6)
+        self.pinza(CERRADA, self.a.t_cerrar)
         self.ir("SOBRE_" + lugar, 8.0)
 
     def dejar(self, lugar):
@@ -134,7 +134,7 @@ class Estacion:
 
     def sacar_de_cuna(self):                 # preparar ya dejo la pinza abierta
         self.ir("SOBRE_CUNA", PASO); self.ir("TOMAR_CUNA")
-        self.pinza(CERRADA, 0.6)
+        self.pinza(CERRADA, self.a.t_cerrar)
         self.ir("PASO_CUNA", PASO)
 
     def preparar(self):
@@ -218,6 +218,8 @@ if __name__ == "__main__":
                     help="cm mas arriba de BANDEJA donde agarra el cubo (0 = en BANDEJA)")
     ap.add_argument("--num", type=int, default=0, choices=[0, 1, 2, 3, 4],
                     help="numero de estacion que escucha si no es el del rol (prueba: --rol 2 --num 1)")
+    ap.add_argument("--t_cerrar", type=float, default=1.0,
+                    help="segundos que espera con la pinza cerrandose antes de subir (antes 0.6)")
     ap.add_argument("--alto_cuna", type=int, default=0, choices=[0, 1, 2],
                     help="cm mas arriba de CUNA donde suelta el cubo nuevo (0 = en CUNA)")
     est = Estacion(ap.parse_args())
