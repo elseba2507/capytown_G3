@@ -30,7 +30,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import paho.mqtt.client as mqtt
 
-LADO = 2.0          # metros: E1 (0,0), E2 (2,0), E3 (2,2), E4 (0,2), sentido antihorario
 
 
 class Tablero:
@@ -140,7 +139,8 @@ class Tablero:
                     ok = bool(d.get("ok"))
                     vuelta = len(self.vueltas) + 1
                     self.pits.append({"vuelta": vuelta, "est": n, "t": round(dur, 1), "ok": ok})
-                    self.estaciones[n]["ultimo"] = round(dur, 1)
+                    if ok:
+                        self.estaciones[n]["ultimo"] = round(dur, 1)
                     self.csv("pits_estacion.csv", [vuelta, n, f"{dur:.1f}", int(ok), d.get("motivo", "")],
                              ["vuelta", "estacion", "t_respuesta_s", "ok", "motivo"])
                     self.anotar(f"E{n} {'OK' if ok else 'RECHAZO'} en {dur:.1f} s")
@@ -211,7 +211,7 @@ def servidor(tab, puerto):
             if self.path == "/estado":
                 self.responder(json.dumps(tab.estado()))
             else:
-                self.responder(PAGINA.replace("__LADO__", str(LADO)), "text/html")
+                self.responder(PAGINA, "text/html")
 
         def do_POST(self):
             largo = int(self.headers.get("Content-Length", 0) or 0)
@@ -229,122 +229,151 @@ def servidor(tab, puerto):
 
 PAGINA = r"""<!DOCTYPE html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>capytown_G3 · Tablero</title>
+<title>capytown_G3 · GranPrix en vivo</title>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;700;800;900&family=Archivo+Narrow:wght@500;700&display=swap" rel="stylesheet">
 <style>
-:root{--fondo:#f4f5f7;--carta:#fff;--texto:#1d2330;--suave:#6b7280;--linea:#e3e6eb;
---verde:#1f9d55;--rojo:#d64545;--ambar:#d98a00;--azul:#2f6fdb}
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
-background:var(--fondo);color:var(--texto)}
-header{display:flex;align-items:center;gap:16px;padding:14px 22px;background:var(--carta);border-bottom:1px solid var(--linea)}
-header h1{font-size:18px;margin:0;font-weight:700}header .eq{color:var(--suave);font-size:14px}
-.pills{margin-left:auto;display:flex;gap:8px}
-.pill{font-size:13px;padding:4px 10px;border-radius:99px;background:#eef0f3;color:var(--suave)}
-.pill.ok{background:#e3f4ea;color:var(--verde)}.pill.mal{background:#fbe6e6;color:var(--rojo)}
-main{display:grid;grid-template-columns:1.15fr 1fr;gap:16px;padding:16px 22px;max-width:1300px;margin:auto}
-.carta{background:var(--carta);border:1px solid var(--linea);border-radius:12px;padding:16px}
-.carta h2{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--suave);margin:0 0 10px}
-.reloj{font-size:64px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
-.fila{display:flex;gap:22px;align-items:flex-end;flex-wrap:wrap}
-.dato .v{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}.dato .e{font-size:12px;color:var(--suave)}
-.botones{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
-button{font:inherit;font-weight:700;border:0;border-radius:10px;padding:14px 20px;cursor:pointer;color:#fff}
+:root{--navy:#0b1d3a;--panel:#12284f;--linea:#234071;--suave:#a9b8d6;--amarillo:#ffd23f;--verde:#3fd17a;--rojo:#d62839;--cian:#3ad6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--navy);color:#fff;font-family:Archivo,"Arial Narrow",system-ui,sans-serif}
+.n{font-family:"Archivo Narrow","Arial Narrow",system-ui,sans-serif;text-transform:uppercase;letter-spacing:.04em}
+.wrap{max-width:1440px;margin:0 auto;padding:18px 22px;display:flex;flex-direction:column;gap:14px}
+.bug{display:flex;flex-wrap:wrap;align-items:stretch}
+.bug>div{padding:8px 18px;display:flex;flex-direction:column;justify-content:center;background:var(--panel)}
+.bug>div+div{border-left:1px solid var(--linea)}.bug .k{font-size:12px;color:var(--suave)}.bug .v{font-weight:900;font-size:22px;font-variant-numeric:tabular-nums}
+.pill{font-size:13px;padding:6px 10px;font-weight:700}
+.fila{display:flex;flex-wrap:wrap;gap:14px}
+.mapa{flex:999 1 560px;min-width:0;background:var(--panel);padding:14px}
+aside{flex:1 1 320px;max-width:400px;display:flex;flex-direction:column;gap:14px}
+.caja{background:var(--panel);padding:16px}.tit{font-size:13px;color:var(--suave);font-weight:700;margin-bottom:8px}
+button{font-family:inherit;font-weight:900;text-transform:uppercase;letter-spacing:.03em;border:0;cursor:pointer;min-height:52px;
+clip-path:polygon(10px 0,100% 0,calc(100% - 10px) 100%,0 100%);font-size:15px}
 button:disabled{opacity:.35;cursor:not-allowed}
-.b-iniciar{background:var(--verde);font-size:18px;padding:14px 30px}.b-estop{background:var(--rojo);font-size:18px;padding:14px 30px}
-.b-reanudar{background:var(--azul)}.b-int{background:var(--ambar)}.b-fin{background:#5b6270}
-.estado{margin-top:12px;font-size:15px;font-weight:600}
-.estaciones{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
-.est{border:1px solid var(--linea);border-radius:10px;padding:10px;text-align:center}
-.est .n{font-weight:700;font-size:18px}.est .s{font-size:13px;margin:4px 0;color:var(--suave)}
-.est .t{font-size:13px;font-variant-numeric:tabular-nums}
-.est.pit{border-color:var(--ambar);background:#fff7e6}.est.off{opacity:.55}
-table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
-td,th{padding:5px 6px;border-bottom:1px solid var(--linea);text-align:left}th{color:var(--suave);font-weight:600;font-size:12px}
-.ok{color:var(--verde)}.no{color:var(--rojo)}
-.log{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;color:#374151;white-space:pre-line;max-height:230px;overflow:auto}
-.dos{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-svg text{font-size:.13px;font-family:system-ui,sans-serif;fill:#374151;font-weight:600}
-#cuenta{position:fixed;inset:0;background:rgba(20,24,32,.82);display:none;align-items:center;justify-content:center;
-color:#fff;font-size:180px;font-weight:800;z-index:9}
-@media (max-width:900px){main{grid-template-columns:1fr}.dos{grid-template-columns:1fr}}
+.pit{display:flex;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--linea)}
+.chip{width:30px;height:30px;font-weight:900;display:flex;align-items:center;justify-content:center;font-size:14px;flex:none}
+.ticker{display:flex;background:#000;overflow:hidden}.ticker span{flex:none}
+#cuenta{position:fixed;inset:0;background:rgba(11,29,58,.92);display:none;align-items:center;justify-content:center;
+color:var(--amarillo);font-size:200px;font-weight:900;z-index:9}
+svg text{font-family:Archivo,"Arial Narrow",system-ui,sans-serif}
+@media (max-width:900px){aside{max-width:none}}
 </style></head><body>
-<header><h1>capytown_G3 · GranPrix Delivery</h1><span class="eq" id="eq"></span>
-<div class="pills"><span class="pill" id="p-broker">broker</span><span class="pill" id="p-carro">carro</span>
-<span class="pill" id="p-fase">fase</span></div></header>
-<main>
-<section style="display:flex;flex-direction:column;gap:16px">
- <div class="carta">
-  <h2>Carrera</h2>
-  <div class="fila"><div class="reloj" id="reloj">00:00.0</div>
-   <div class="dato"><div class="v" id="vuelta">–</div><div class="e">vuelta</div></div>
-   <div class="dato"><div class="v" id="nint">0</div><div class="e">intervenciones</div></div>
-   <div class="dato"><div class="v" id="nrei">0</div><div class="e">reintentos de acople</div></div></div>
-  <div class="estado" id="estado">–</div>
-  <div class="botones">
-   <button class="b-iniciar" id="b-iniciar" onclick="iniciar()">INICIAR</button>
-   <button class="b-estop" id="b-estop" onclick="enviar('estop')">E-STOP</button>
-   <button class="b-reanudar" id="b-reanudar" onclick="enviar('reanudar')">REANUDAR</button>
-   <button class="b-int" onclick="intervencion()">+1 INTERVENCIÓN</button>
-   <button class="b-fin" id="b-fin" onclick="if(confirm('¿Terminar la carrera?'))enviar('fin')">FIN</button>
+<div class="wrap">
+ <div class="bug">
+  <div style="background:var(--amarillo);color:var(--navy);font-weight:900;font-size:22px" id="eq">EQ 08</div>
+  <div style="background:#000;font-weight:800;font-size:40px;font-variant-numeric:tabular-nums" id="reloj">00:00.0</div>
+  <div><span class="k n">Vuelta</span><span class="v" id="vuelta">–</span></div>
+  <div><span class="k n">Intervenciones</span><span class="v" id="nint">0</span></div>
+  <div><span class="k n">Reintentos</span><span class="v" id="nrei">0</span></div>
+  <div><span class="k n">Estado</span><span class="v" style="font-size:20px" id="estado">–</span></div>
+  <div style="margin-left:auto;background:none;flex-direction:row;align-items:center;gap:8px;padding:0 4px">
+   <span class="pill n" id="p-vivo">● En vivo</span><span class="pill n" id="p-broker">broker</span><span class="pill n" id="p-carro">carro</span>
   </div>
  </div>
- <div class="carta"><h2>Estaciones</h2><div class="estaciones" id="estaciones"></div></div>
- <div class="dos">
-  <div class="carta"><h2>Vueltas</h2><table><thead><tr><th>Vuelta</th><th>Tiempo</th></tr></thead><tbody id="t-vueltas"></tbody></table></div>
-  <div class="carta"><h2>Pits (respuesta de la estación)</h2><table><thead><tr><th>V</th><th>Est.</th><th>Tiempo</th><th></th></tr></thead><tbody id="t-pits"></tbody></table></div>
+ <div class="fila">
+  <section class="mapa"><svg id="mapa" viewBox="0 0 900 640" style="width:100%;display:block" role="img" aria-label="Pista con el carro y las 4 estaciones"></svg>
+   <div style="display:flex;margin-top:8px">
+    <span class="n" style="background:var(--amarillo);color:var(--navy);font-weight:700;padding:6px 12px;font-size:14px">Telemetría</span>
+    <span class="n" style="background:#000;padding:6px 12px;font-size:14px;font-variant-numeric:tabular-nums" id="pose">sin datos</span></div>
+  </section>
+  <aside>
+   <div class="caja" style="display:flex;flex-direction:column;gap:10px">
+    <div class="tit n">Dirección de carrera</div>
+    <button style="background:var(--verde);color:var(--navy);font-size:20px" id="b-iniciar" onclick="iniciar()">Iniciar · 3-2-1</button>
+    <button style="background:var(--rojo);color:#fff;font-size:24px;min-height:64px" id="b-estop" onclick="estop()">E-STOP</button>
+    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px">
+     <button style="background:var(--amarillo);color:var(--navy)" onclick="intervencion()">+1 Intervención</button>
+     <button style="background:var(--linea);color:#fff" id="b-fin" onclick="if(confirm('¿Terminar la carrera?'))enviar('fin')">Bandera a cuadros</button>
+    </div>
+   </div>
+   <div class="caja"><div class="tit n">Pits · tiempo de la estación</div><div id="pits"></div></div>
+   <div class="caja"><div class="tit n">Vueltas</div><div id="vueltas" style="display:flex;flex-wrap:wrap;gap:8px"></div>
+    <div class="tit n" style="margin-top:14px">Intervenciones</div><div id="ints" style="font-size:14px;color:#dbe4f5"></div></div>
+  </aside>
  </div>
-</section>
-<section style="display:flex;flex-direction:column;gap:16px">
- <div class="carta"><h2>Pista</h2>
-  <svg id="mapa" viewBox="-0.45 -2.45 2.9 2.9" style="width:100%;max-height:420px">
-   <rect x="0" y="-2" width="2" height="2" fill="none" stroke="#c9ced6" stroke-width=".03" stroke-dasharray=".08 .05"/>
-   <g id="docks"></g><g id="carro"></g></svg>
-  <div class="e" id="pose" style="font-size:13px;color:var(--suave)"></div>
- </div>
- <div class="carta"><h2>Intervenciones</h2><table><thead><tr><th>t</th><th>V</th><th>Motivo</th></tr></thead><tbody id="t-int"></tbody></table></div>
- <div class="carta"><h2>Mensajes</h2><div class="log" id="log"></div><div id="carpeta" style="font-size:12px;color:var(--suave);margin-top:8px"></div></div>
-</section>
-</main>
+ <div class="ticker"><span class="n" style="background:var(--amarillo);color:var(--navy);font-weight:700;padding:10px 14px;font-size:14px">Última hora</span>
+  <div class="n" id="log" style="padding:10px 16px;font-size:15px;white-space:nowrap;overflow:hidden;color:#dbe4f5"></div></div>
+ <div class="n" id="carpeta" style="font-size:12px;color:var(--suave)"></div>
+</div>
 <div id="cuenta"></div>
 <script>
-const L=__LADO__, D=[[0,0],[L,0],[L,L],[0,L]];
 const $=id=>document.getElementById(id);
+const X0=250,Y0=510,S=200;                       // E1 = (0,0) m -> (250,510) px; 1 m = 200 px
+const px=(x,y)=>[X0+x*S,Y0-y*S];
+const PIEZA={A:'#ff7a45',B:'#c792ff',C:'#4cc9f0'};
+// cada estacion: esquina (m), hacia donde mira el carro al llegar, rol, piezas, y donde va su cartel
+const EST={1:{p:[0,0],dir:[0,-1],rol:'Carga',de:'',a:'A',c:[10,545]},
+           2:{p:[2,0],dir:[1,0],rol:'Cambia',de:'A',a:'B',c:[670,545]},
+           3:{p:[2,2],dir:[0,1],rol:'Cambia',de:'B',a:'C',c:[670,10]},
+           4:{p:[0,2],dir:[-1,0],rol:'Descarga',de:'C',a:'',c:[10,10]}};
+let rastro=[];
 function reloj(s){const m=Math.floor(s/60),r=(s-m*60).toFixed(1);return String(m).padStart(2,'0')+':'+r.padStart(4,'0')}
-async function enviar(a,datos){await fetch('/'+a,{method:'POST',body:JSON.stringify(datos||{})});actualizar()}
-function iniciar(){const c=$('cuenta');let n=3;c.style.display='flex';c.textContent=n;
- const it=setInterval(()=>{n--;if(n>0){c.textContent=n}else if(n==0){c.textContent='¡YA!';enviar('iniciar')}
- else{clearInterval(it);c.style.display='none'}},1000)}
+async function enviar(a,d){await fetch('/'+a,{method:'POST',body:JSON.stringify(d||{})});actualizar()}
+let ult={};
+function estop(){enviar(ult.autorizado===false?'reanudar':'estop')}
+function iniciar(){rastro=[];const c=$('cuenta');let n=3;c.style.display='flex';c.textContent=n;
+ const it=setInterval(()=>{n--;if(n>0)c.textContent=n;else if(n==0){c.textContent='¡YA!';enviar('iniciar')}else{clearInterval(it);c.style.display='none'}},1000)}
 function intervencion(){const m=prompt('Motivo de la intervención (ej.: acomodé el carro en E3):');if(m!==null)enviar('intervencion',{motivo:m})}
-let docks='';D.forEach((p,i)=>{docks+=`<circle cx="${p[0]}" cy="${-p[1]}" r=".09" fill="#eef0f3" stroke="#9aa2ae" stroke-width=".015" id="d${i+1}"/>`+
- `<text x="${p[0]+(i==1||i==2?.13:-.33)}" y="${-p[1]+(i<2?.25:-.15)}">E${i+1}</text>`});$('docks').innerHTML=docks;
+function cubo(x,y,l,t){return l?`<rect x="${x-t/2}" y="${y-t/2}" width="${t}" height="${t}" fill="${PIEZA[l]}" stroke="#0b1d3a" stroke-width="2"/>`+
+ `<text x="${x}" y="${y+t*.32}" font-size="${t*.8}" font-weight="900" fill="#0b1d3a" text-anchor="middle">${l}</text>`:''}
+function estacion(n,e){
+ const s=EST[n],[cx,cy]=px(...s.p),d=s.dir;
+ const bx=cx+(d[0]===0?(d[1]>0?58:-58):0), by=cy+(d[1]===0?(d[0]>0?58:-58):0);   // brazo a la derecha del carro, a 29 cm
+ const tx=cx+d[0]*60, ty=cy-d[1]*60;                                              // tag delante, ~30 cm
+ const pit=ult.en_pit&&ult.en_pit.includes(n), st=(e&&e.estado)||'?';
+ const off=st=='OFFLINE'||st=='?', falla=st=='falla';
+ const col=pit?'#ffd23f':falla?'#d62839':off?'#5d6f93':'#3fd17a', txt=pit?'EN PIT':off?(st=='?'?'SIN SEÑAL':'OFFLINE'):st.toUpperCase();
+ let g='';
+ if(pit)g+=`<circle cx="${cx}" cy="${cy}" r="40" fill="none" stroke="#ffd23f" stroke-width="4" opacity=".7"><animate attributeName="r" values="30;46;30" dur="1.2s" repeatCount="indefinite"/></circle>`;
+ g+=`<rect x="${cx-26}" y="${cy-26}" width="52" height="52" fill="#0b1d3a" stroke="${col}" stroke-width="3" stroke-dasharray="7 5"/>`;
+ g+=`<path d="M${cx-10} ${cy-12} V${cy+12} H${cx+10}" stroke="#000" stroke-width="7" fill="none"/>`;            // la L negra
+ g+=`<line x1="${bx}" y1="${by}" x2="${(bx+cx)/2}" y2="${(by+cy)/2}" stroke="#dbe4f5" stroke-width="6" stroke-linecap="round"/>`;
+ g+=`<circle cx="${bx}" cy="${by}" r="13" fill="#dbe4f5" stroke="#0b1d3a" stroke-width="3"/><circle cx="${bx}" cy="${by}" r="4" fill="#0b1d3a"/>`;
+ g+=`<rect x="${tx-11}" y="${ty-11}" width="22" height="22" fill="#fff"/><rect x="${tx-6}" y="${ty-6}" width="7" height="7" fill="#000"/><rect x="${tx+1}" y="${ty-1}" width="5" height="7" fill="#000"/>`;
+ const [kx,ky]=s.c;
+ g+=`<rect x="${kx}" y="${ky}" width="220" height="84" fill="#0b1d3a"/><rect x="${kx}" y="${ky}" width="8" height="84" fill="${col}"/>`;
+ g+=`<text x="${kx+20}" y="${ky+30}" font-size="26" font-weight="900" fill="#fff">E${n}</text>`;
+ g+=`<text x="${kx+66}" y="${ky+28}" font-size="15" font-weight="700" fill="#a9b8d6">${s.rol.toUpperCase()}</text>`;
+ let px2=kx+200; if(s.a)g+=cubo(px2,ky+22,s.a,20); if(s.de&&s.a)g+=`<text x="${px2-24}" y="${ky+28}" font-size="16" font-weight="900" fill="#a9b8d6">→</text>`;
+ if(s.de)g+=cubo(s.a?px2-40:px2,ky+22,s.de,20);
+ g+=`<text x="${kx+20}" y="${ky+56}" font-size="15" font-weight="800" fill="${col}">${txt}</text>`;
+ g+=`<text x="${kx+20}" y="${ky+76}" font-size="14" fill="#dbe4f5">${e&&e.ultimo!=null?'último pit '+e.ultimo+' s':'sin pits todavía'} · ID ${n}</text>`;
+ return g}
+function pieza(e){const ok=(e.pits||[]).filter(p=>p.ok);if(!ok.length)return '';return {1:'A',2:'B',3:'C',4:''}[ok[ok.length-1].est]}
+function carro(e){if(!e.pose)return '';const [x,y]=px(e.pose.x,e.pose.y),th=-(e.pose.th||0),l=pieza(e);
+ return `<g transform="translate(${x} ${y}) rotate(${th})">`+
+ `<circle r="40" fill="#3ad6ff" opacity="${e.carro_vivo?.18:.06}"/>`+
+ [[-16,-21],[16,-21],[-16,21],[16,21]].map(([a,b])=>`<rect x="${a-7}" y="${b-4}" width="14" height="8" rx="2" fill="#000"/>`).join('')+
+ `<rect x="-28" y="-18" width="56" height="36" rx="8" fill="${e.carro_vivo?'#fff':'#8a99b8'}" stroke="#0b1d3a" stroke-width="2"/>`+
+ `<path d="M10 -12 L24 0 L10 12 Z" fill="#3ad6ff"/><rect x="-20" y="-10" width="22" height="20" rx="3" fill="#dbe4f5"/>`+
+ `<circle cx="-9" cy="0" r="6" fill="#0b1d3a"/>`+
+ `<rect x="-8" y="18" width="16" height="10" fill="#5d6f93"/>${cubo(0,32,l,16)}</g>`}
+function mapa(e){
+ if(e.pose&&e.corriendo){const [x,y]=px(e.pose.x,e.pose.y),u=rastro[rastro.length-1];if(!u||Math.hypot(u[0]-x,u[1]-y)>4){rastro.push([x,y]);if(rastro.length>400)rastro.shift()}}
+ let g=`<rect x="${X0}" y="${Y0-2*S}" width="${2*S}" height="${2*S}" fill="none" stroke="#1a3566" stroke-width="56"/>`+
+  `<rect x="${X0}" y="${Y0-2*S}" width="${2*S}" height="${2*S}" fill="none" stroke="#3a5a92" stroke-width="3" stroke-dasharray="14 10"/>`+
+  `<text x="${X0+S}" y="${Y0-S}" font-size="16" font-weight="700" fill="#3a5a92" text-anchor="middle">2 m × 2 m · antihorario</text>`;
+ if(rastro.length>1)g+=`<polyline points="${rastro.map(p=>p.join(',')).join(' ')}" fill="none" stroke="#ffd23f" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/>`;
+ for(const n of [1,2,3,4])g+=estacion(n,e.estaciones[n]);
+ $('mapa').innerHTML=g+carro(e)}
 async function actualizar(){
- let e;try{e=await (await fetch('/estado')).json()}catch(x){$('p-broker').className='pill mal';$('p-broker').textContent='sin tablero';return}
- $('eq').textContent='Equipo '+e.equipo+' · broker '+e.broker;
- $('p-broker').className='pill '+(e.conectado?'ok':'mal');$('p-broker').textContent=e.conectado?'broker conectado':'sin broker';
- $('p-carro').className='pill '+(e.carro_vivo?'ok':'mal');$('p-carro').textContent=e.carro_vivo?'carro en línea':'carro sin señal';
- $('p-fase').textContent='fase: '+e.fase;
- $('reloj').textContent=reloj(e.t);$('vuelta').textContent=e.t||e.vueltas.length?e.vuelta+' / '+e.vueltas_meta:'–';
+ let e;try{e=await (await fetch('/estado')).json()}catch(x){$('p-broker').textContent='sin tablero';$('p-broker').style.background='#d62839';return}
+ ult=e;$('eq').textContent='EQ '+String(e.equipo).padStart(2,'0');
+ $('p-broker').textContent=e.conectado?'Broker ok':'Sin broker';$('p-broker').style.background=e.conectado?'#1f7a4d':'#d62839';
+ $('p-carro').textContent=e.carro_vivo?'Carro en línea':'Carro sin señal';$('p-carro').style.background=e.carro_vivo?'#1f7a4d':'#d62839';
+ $('p-vivo').style.background=e.corriendo?'#d62839':'#234071';$('p-vivo').textContent=e.corriendo?'● En vivo':'Fase: '+e.fase;
+ $('reloj').textContent=reloj(e.t);$('vuelta').textContent=(e.t||e.vueltas.length)?e.vuelta+' / '+e.vueltas_meta:'–';
  $('nint').textContent=e.intervenciones.length;$('nrei').textContent=e.reintentos;
- let est;if(!e.conectado)est='⚠️ Sin conexión con el broker';
- else if(!e.autorizado)est='🛑 E-STOP: carro detenido';else if(e.bandera=='roja')est='🛑 Bandera roja';
- else if(e.fase!='carrera'&&!e.t)est='Listo para la largada';else if(!e.corriendo)est='🏁 Carrera terminada';
- else if(e.en_pit.length)est='🔧 En pit: E'+e.en_pit.join(', E');else est='🚗 En carrera';
- $('estado').textContent=est;
- $('b-iniciar').disabled=e.solo_ver||e.corriendo;$('b-estop').disabled=e.solo_ver||!e.autorizado;
- $('b-reanudar').disabled=e.solo_ver||e.autorizado;$('b-fin').disabled=e.solo_ver||!e.corriendo;
- let h='';for(const n of [1,2,3,4]){const s=e.estaciones[n],pit=e.en_pit.includes(n),off=s.estado=='OFFLINE'||s.estado=='?';
-  h+=`<div class="est ${pit?'pit':''} ${off?'off':''}"><div class="n">E${n}</div><div class="s">${pit?'en pit':s.estado}</div>`+
-  `<div class="t">${s.ultimo!=null?'último pit '+s.ultimo+' s':'&nbsp;'}</div></div>`;
-  $('d'+n).setAttribute('fill',pit?'#ffd98a':'#eef0f3')}
- $('estaciones').innerHTML=h;
- $('t-vueltas').innerHTML=e.vueltas.map(v=>`<tr><td>${v.n}</td><td>${reloj(v.t)}</td></tr>`).join('')||'<tr><td colspan=2 style="color:#9aa2ae">—</td></tr>';
- $('t-pits').innerHTML=e.pits.slice().reverse().map(p=>`<tr><td>${p.vuelta}</td><td>E${p.est}</td><td>${p.t} s</td><td class="${p.ok?'ok':'no'}">${p.ok?'ok':'rechazo'}</td></tr>`).join('')||'<tr><td colspan=4 style="color:#9aa2ae">—</td></tr>';
- $('t-int').innerHTML=e.intervenciones.map(i=>`<tr><td>${reloj(i.t)}</td><td>${i.vuelta}</td><td>${i.motivo}</td></tr>`).join('')||'<tr><td colspan=3 style="color:#9aa2ae">ninguna 🎉</td></tr>';
- if(e.pose){const p=e.pose,th=(((p.th||0)%360)+540)%360-180;$('carro').innerHTML=`<g transform="translate(${p.x},${-p.y}) rotate(${-th})">`+
-  `<rect x="-.12" y="-.09" width=".24" height=".18" rx=".03" fill="${e.carro_vivo?'#2f6fdb':'#9aa2ae'}"/><path d="M.12 0 L.2 0" stroke="#2f6fdb" stroke-width=".03"/></g>`;
-  $('pose').textContent=`x ${p.x.toFixed(2)} m · y ${p.y.toFixed(2)} m · θ ${th.toFixed(0)}° · v ${(e.vel||0).toFixed(2)} m/s`}
- $('log').textContent=e.log.join('\n');$('carpeta').textContent=e.carpeta?'Evidencia: '+e.carpeta:'';
-}
-setInterval(actualizar,400);actualizar();
+ let est;if(!e.conectado)est='Sin broker';else if(!e.autorizado)est='E-STOP';else if(e.bandera=='roja')est='Bandera roja';
+ else if(e.fase!='carrera'&&!e.t)est='Lista la largada';else if(!e.corriendo)est='Carrera terminada';
+ else if(e.en_pit.length)est='En pit · E'+e.en_pit.join(', E');else est='En carrera';$('estado').textContent=est;
+ $('b-iniciar').disabled=e.solo_ver||e.corriendo;$('b-fin').disabled=e.solo_ver||!e.corriendo;$('b-estop').disabled=e.solo_ver;
+ $('b-estop').textContent=e.autorizado?'E-STOP':'Reanudar';$('b-estop').style.background=e.autorizado?'#d62839':'#1f7a4d';
+ $('pits').innerHTML=e.pits.slice().reverse().map(p=>`<div class="pit"><span class="chip" style="background:${p.ok?'#3fd17a':'#d62839'};color:${p.ok?'#0b1d3a':'#fff'}">E${p.est}</span>`+
+  `<span class="n" style="flex:1;font-size:15px">Vuelta ${p.vuelta} · ${p.ok?'ok':'rechazo'}</span><span style="font-weight:800;font-size:18px;font-variant-numeric:tabular-nums">${p.ok?p.t.toFixed(1)+' s':'—'}</span></div>`).join('')||'<div class="n" style="color:#a9b8d6">Todavía sin pits</div>';
+ $('vueltas').innerHTML=e.vueltas.map(v=>`<span class="n" style="background:#0b1d3a;padding:6px 10px;font-weight:700">V${v.n} · ${reloj(v.t)}</span>`).join('')||'<span class="n" style="color:#a9b8d6">—</span>';
+ $('ints').innerHTML=e.intervenciones.map(i=>`<div style="padding:4px 0;border-top:1px solid #234071">${reloj(i.t)} · V${i.vuelta} · ${i.motivo.replace(/</g,'&lt;')}</div>`).join('')||'<span class="n" style="color:#3fd17a;font-weight:700">Ninguna</span>';
+ $('pose').textContent=e.pose?`x ${e.pose.x.toFixed(2)} · y ${e.pose.y.toFixed(2)} · θ ${((((e.pose.th||0)%360)+540)%360-180).toFixed(0)}° · ${(e.vel||0).toFixed(2)} m/s`:'sin datos';
+ $('log').textContent=e.log.join('   ·   ');$('carpeta').textContent=e.carpeta?'Evidencia: '+e.carpeta:'';
+ mapa(e)}
+setInterval(actualizar,300);actualizar();
 </script></body></html>"""
 
 
