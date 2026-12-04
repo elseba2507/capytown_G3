@@ -27,13 +27,15 @@ DOCKS = [(0.0, 0.0), (LADO, 0.0), (LADO, LADO), (0.0, LADO)]     # E1..E4
 class Carro:
     def __init__(self, a):
         self.a, self.eq, self.base = a, a.equipo, f"granprix/eq{a.equipo:02d}"
-        self.x = self.y = self.th = self.v = 0.0
+        self.x = self.y = self.th = self.v = self.w = 0.0
+        self.cd, self.ca, self.bateria, self.pieza, self.estado = 1.005, 1.03, 8.2, "", "ESPERA"
+        self.estop = False
         self.fase, self.equipos, self.bandera, self.autorizado = None, [], "verde", True
         self.resultados = {}
         self.cli = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"carrito{a.equipo:02d}")
         self.cli.on_connect = lambda c, u, f, rc, p=None: [c.subscribe(t, qos=1) for t in (
             "granprix/carrera/estado", "granprix/carrera/bandera", f"{self.base}/turno",
-            "granprix/estacion/+/resultado")]
+            f"{self.base}/comando", "granprix/estacion/+/resultado")]
         self.cli.on_message = self.mensaje
         self.cli.connect(a.broker, a.puerto, keepalive=5)
         self.cli.loop_start()
@@ -45,6 +47,11 @@ class Carro:
             self.fase, self.equipos = d.get("fase"), d.get("equipos", [])
         elif m.topic == "granprix/carrera/bandera":
             self.bandera = d.get("bandera", "verde")
+        elif m.topic.endswith("/comando"):
+            accion = d.get("accion")
+            if accion in ("estop", "reanudar"):
+                self.estop = accion == "estop"
+            print(f"comando: {accion}", flush=True)
         elif m.topic.endswith("/turno"):
             self.autorizado = bool(d.get("autorizado", False))
         elif m.topic.endswith("/resultado") and d.get("equipo") == self.eq:
@@ -55,19 +62,22 @@ class Carro:
 
     def telemetria(self):
         while True:
-            self.pub(f"{self.base}/telemetria", qos=0, velocidad=round(self.v, 3),
-                     pose={"x": round(self.x, 3), "y": round(self.y, 3), "th": round(math.degrees(self.th), 1)})
+            self.bateria = max(7.0, self.bateria - 0.0005)
+            self.pub(f"{self.base}/telemetria", qos=0, velocidad=round(self.v, 3), w=round(self.w, 2),
+                     pose={"x": round(self.x, 3), "y": round(self.y, 3), "th": round(math.degrees(self.th), 1)},
+                     cd=round(self.cd, 4), ca=round(self.ca, 4), bateria=round(self.bateria, 2),
+                     pieza=self.pieza, estado=self.estado, vuelta=getattr(self, "vuelta", 1))
             time.sleep(0.2)
 
     def puede(self):
         return (self.cli.is_connected() and self.fase == "carrera" and self.eq in self.equipos
-                and self.autorizado and self.bandera != "roja")
+                and self.autorizado and self.bandera != "roja" and not self.estop)
 
     def paso(self, dt=0.05):
         """Espera dt; si no puede moverse se queda quieto hasta que pueda. Devuelve dt simulado."""
         time.sleep(dt)
         while not self.puede():
-            self.v = 0.0
+            self.v = self.w = 0.0
             time.sleep(0.1)
         return dt * self.a.rapido
 
@@ -75,7 +85,7 @@ class Carro:
         hecho = 0.0
         while hecho < metros:
             dt = self.paso()
-            self.v = 0.10
+            self.v, self.w, self.estado = 0.10, 0.0, "NAVEGANDO"
             d = min(self.v * dt, metros - hecho)
             hecho += d
             self.x += d * math.cos(self.th)
@@ -86,9 +96,11 @@ class Carro:
         hecho = 0.0
         while hecho < rad:
             d = min(0.30 * self.paso(), rad - hecho)    # ~0,3 rad/s como el real
+            self.w, self.v, self.estado = 0.30, 0.0, "GIRANDO"
             hecho += d
             self.th += d
         self.th = round(self.th / (math.pi / 2)) * (math.pi / 2)
+        self.w = 0.0
 
     def pit(self, n):
         """Pide el cambio de pieza; si llega fuera de tolerancia, reacomoda y vuelve a pedir (2 veces)."""
@@ -97,6 +109,7 @@ class Carro:
             err = random.uniform(4.5, 7.0) if malo else abs(random.gauss(1.5, 0.8))
             ang = random.uniform(0, 2 * math.pi)
             self.resultados.pop(n, None)
+            self.estado = "ESTACION"
             self.pub(f"granprix/estacion/{n}/solicitud", dock=n, vuelta=self.vuelta,
                      pose={"dx": round(err * math.cos(ang) / 100, 4), "dy": round(err * math.sin(ang) / 100, 4),
                            "dth": round(random.gauss(0, 1.5), 2)})
@@ -106,6 +119,9 @@ class Carro:
                 self.paso(0.1)
             r = self.resultados.pop(n, None)
             if r:
+                self.pieza = {1: "A", 2: "B", 3: "C", 4: ""}[n]
+                self.cd += random.gauss(0.002, 0.002)         # "recalibra" un poco en cada pit
+                self.ca += random.gauss(-0.002, 0.002)
                 self.pub(f"{self.base}/evento", tipo="pit_ok", estacion=n)
                 print(f"E{n}: ok", flush=True)
                 return
