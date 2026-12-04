@@ -41,6 +41,10 @@ POSES = {
     "RECEP":         [19.3, -79.4, -1.6, -2.5, 1.3, -46.0],
 }
 ABIERTA, CERRADA = 100, 10
+# Compensacion de la pose del carro (el reto pide compensar dx, dy, dth). Coordenadas del brazo (mm y
+# grados) leidas con get_coords en CUNA el 3/12; la cuna esta 11 cm a la derecha del centro del carro.
+CUNA_XYZ, CUNA_ROT = (-47.4, 163.4, 197.1), (176.1, 4.7, 42.2)
+ALTURA = {"SOBRE_CUNA": 33.5, "TOMAR_CUNA": 0.0, "CUNA": 0.0, "CUNA_1CM": 10.0, "CUNA_2CM": 20.0}
 # Tolerancia de llegada (grados). Exacta solo donde la pinza abre o cierra; en las posiciones
 # "de paso" se manda la siguiente antes de frenar del todo (el pit dura menos).
 EXACTA, PASO = 3.0, 12.0
@@ -71,6 +75,7 @@ class Estacion:
         self.mc.power_on()
         time.sleep(1)
         self.ocupada = False
+        self.delta = (0.0, 0.0)
         self.tiempos = []
         self.cli = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"estacion{a.rol}")
         self.cli.will_set(f"{self.base}/estado", json.dumps({"v": 1, "estado": "OFFLINE"}), qos=1, retain=True)
@@ -112,6 +117,42 @@ class Estacion:
         self.mc.set_gripper_value(valor, 100)          # pinza a maxima velocidad
         time.sleep(max(espera, 0.15))
 
+    def correccion(self, pose):
+        """Cuanto se movio la cuna (mm, en ejes del brazo) porque el carro no paro justo en el dock.
+        dx: el carro paro adelante; dy: paro a su izquierda (lejos del brazo); dth: girado a la izquierda."""
+        dx, dy, dth = pose.get("dx", 0.0), pose.get("dy", 0.0), math.radians(pose.get("dth", 0.0))
+        adelante = dx + 0.11 * math.sin(dth)               # la cuna esta a 11 cm a la derecha del centro
+        r = math.hypot(*CUNA_XYZ[:2])
+        izq = (CUNA_XYZ[0] / r, CUNA_XYZ[1] / r)           # del brazo hacia el carro = izquierda del carro
+        frente = (izq[1], -izq[0])                         # 90 grados a la derecha de "izquierda"
+        cx = 1000 * (adelante * frente[0] + dy * izq[0])
+        cy = 1000 * (adelante * frente[1] + dy * izq[1])
+        lim = 45.0                                         # nunca mas de 4,5 cm (seguridad)
+        return (max(-lim, min(lim, cx)), max(-lim, min(lim, cy)))
+
+    def ir_cuna(self, nombre, tol=EXACTA):
+        """Como ir(), pero en la cuna corrige por la pose del carro (si --compensar y vale la pena)."""
+        cx, cy = self.delta
+        if not self.a.compensar or math.hypot(cx, cy) < 3.0 or isinstance(self.mc, BrazoSim):
+            return self.ir(nombre, tol)
+        x, y, z = CUNA_XYZ
+        objetivo = [x + cx, y + cy, z + ALTURA[nombre], *CUNA_ROT]
+        t_ini = time.time()
+        self.mc.send_coords(objetivo, self.vel, 0)
+        previo = None
+        while time.time() - t_ini < 4.0:
+            time.sleep(0.1)
+            c = self.mc.get_coords()
+            if not (isinstance(c, list) and len(c) == 6):
+                continue
+            d = math.dist(c[:3], objetivo[:3])
+            quieto = previo is not None and math.dist(c[:3], previo[:3]) < 1.0
+            previo = c
+            if (tol > EXACTA and d < 15) or (d < 5 and quieto):
+                self.tiempos.append(f"{nombre}* {time.time() - t_ini:.1f}")
+                return
+        print(f"  aviso: {nombre} (compensado {cx:+.0f},{cy:+.0f} mm) no llego", flush=True)
+
     def tomar(self, lugar):                  # llega con la pinza ya abierta
         destino = lugar
         if lugar == "BANDEJA" and self.a.alto_bandeja:    # --alto_bandeja 1 o 2: agarra mas arriba
@@ -124,16 +165,17 @@ class Estacion:
         destino = lugar
         if lugar == "CUNA" and self.a.alto_cuna:          # --alto_cuna 1 o 2: suelta mas arriba
             destino = f"CUNA_{self.a.alto_cuna}CM"
-        self.ir("SOBRE_" + lugar, PASO); self.ir(destino)
+        mover = self.ir_cuna if lugar == "CUNA" else self.ir
+        mover("SOBRE_" + lugar, PASO); mover(destino)
         self.pinza(ABIERTA, 0.4)
-        self.ir("SOBRE_" + lugar, 6.0)       # la pinza ya salio del cubo
+        mover("SOBRE_" + lugar, 6.0)         # la pinza ya salio del cubo
 
     def soltar_en_recep(self):
         self.ir("SOBRE_RECEP", 6.0)          # lo suelta desde ~2 cm, sin esperar a que el brazo quede quieto
         self.pinza(ABIERTA, 0.3)
 
     def sacar_de_cuna(self):                 # preparar ya dejo la pinza abierta
-        self.ir("SOBRE_CUNA", PASO); self.ir("TOMAR_CUNA")
+        self.ir_cuna("SOBRE_CUNA", PASO); self.ir_cuna("TOMAR_CUNA")
         self.pinza(CERRADA, self.a.t_cerrar)
         self.ir("PASO_CUNA", PASO)
 
@@ -192,6 +234,9 @@ class Estacion:
         self.estado("intercambiando")
         t0 = time.time()
         self.tiempos = []
+        self.delta = self.correccion(d.get("pose", {}))
+        if self.a.compensar:
+            print(f"  compensacion de la cuna: {self.delta[0]:+.0f} mm, {self.delta[1]:+.0f} mm", flush=True)
         try:
             self.pit()
             t = time.time() - t0
@@ -220,6 +265,8 @@ if __name__ == "__main__":
                     help="numero de estacion que escucha si no es el del rol (prueba: --rol 2 --num 1)")
     ap.add_argument("--t_cerrar", type=float, default=1.0,
                     help="segundos que espera con la pinza cerrandose antes de subir (antes 0.6)")
+    ap.add_argument("--compensar", action="store_true",
+                    help="corrige la posicion de la cuna segun dx, dy, dth del carro (send_coords)")
     ap.add_argument("--alto_cuna", type=int, default=0, choices=[0, 1, 2],
                     help="cm mas arriba de CUNA donde suelta el cubo nuevo (0 = en CUNA)")
     est = Estacion(ap.parse_args())
