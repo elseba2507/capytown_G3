@@ -129,7 +129,7 @@ class Estacion:
         self.ir("SOBRE_" + lugar, 6.0)       # la pinza ya salio del cubo
 
     def soltar_en_recep(self):
-        self.ir("SOBRE_RECEP")               # lo suelta desde ~2 cm: no hace falta bajar
+        self.ir("SOBRE_RECEP", 6.0)          # lo suelta desde ~2 cm, sin esperar a que el brazo quede quieto
         self.pinza(ABIERTA, 0.3)
 
     def sacar_de_cuna(self):                 # preparar ya dejo la pinza abierta
