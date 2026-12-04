@@ -39,6 +39,8 @@ Uso (desde la carpeta final/ del robot):
     python3 ejecutor.py --ros-args -p modo:=recta -p log_csv:=ej_recta1.csv
     python3 ejecutor.py --ros-args -p modo:=cuadrado -p vueltas:=1 -p log_csv:=ej_cuad1.csv
     (lado del cuadrado o largo de la recta: -p lado:=1.5; por defecto 2.0 m como en la carrera)
+    python3 ejecutor.py --ros-args -p modo:=tramo -p destino:=1 -p lado:=1.0 ...   (v3.4: un solo tramo recto
+    de `lado` metros hasta la estacion `destino`, con acople y pit; el robot parte mirando hacia esa estacion)
     (-p reset_manual:=true -p t_parada:=20.0: en cada parada se pone el robot sobre la cruz, como un pit)
     (r_giro 0.055 y desvio 0.035 por defecto: corrimiento lateral al girar y por tramo, medidos el 30/11)
     carrera: ... -p mqtt:=true -p broker:=10.42.0.1 -p equipo:=8   (clave MQTT en GRANPRIX_MQTT_CLAVE)
@@ -69,7 +71,7 @@ class Core:
                  usar_tag=True, cam_off=0.12, tag_dist=0.40, ref_tags=None,
                  reintentos=2, tol_pos=0.04, tol_ang=math.radians(6.0), retro=0.12,
                  tol_coh=math.radians(6.0), estacion=False, t_estacion=30.0, rechazos=2,
-                 alfa=0.3, paso_cal=0.03, t_par_reint=1.5, alfa_ca=0.1, paso_ca=0.01):
+                 alfa=0.3, paso_cal=0.03, t_par_reint=1.5, alfa_ca=0.1, paso_ca=0.01, destino=1):
         self.modo, self.v, self.w_max, self.cd, self.ca = modo, v, w_max, cd, ca
         self.docks = [(lado * a, lado * b) for a, b in ESQUINAS]
         self.freno, self.kp_giro, self.w_min, self.tol = freno, kp_giro, w_min, tol_giro
@@ -109,9 +111,14 @@ class Core:
             self.plan = [("GIRA", math.pi / 2)]
         elif modo == "recta":
             self.plan = [("AVANZA", lado)]
+        elif modo == "tramo":                   # un solo tramo recto hasta la estacion `destino`, con su pit
+            self.plan = [("IR", destino - 1)]
         else:                                   # cuadrado: dock k -> dock k+1, parando en cada uno
             self.plan = [("IR", (k + 1) % 4) for k in range(4 * vueltas)]
         self.x = self.y = self.th = 0.0
+        if modo == "tramo":                     # parte de la esquina anterior, mirando hacia la estacion destino
+            (xa, ya), (xd, yd) = self.docks[(destino - 2) % 4], self.docks[destino - 1]
+            self.x, self.y, self.th = xa, ya, math.atan2(yd - ya, xd - xa)
         self.estado, self.t, self.t_est = "SESGO", 0.0, 0.0
         self.sesgo_n, self.sesgo_sum, self.sesgo = 0, 0.0, 0.0
         self.s_prev = None                      # avance interno (m), sin los saltos de /odom
@@ -457,9 +464,9 @@ def main(args=None):
                 ("mqtt", False), ("broker", "localhost"), ("puerto", 1883), ("equipo", 8),
                 ("t_estacion", d.t_estacion), ("alfa", d.alfa), ("retro", d.retro),
                 ("t_par_reint", d.t_par_reint), ("alfa_ca", d.alfa_ca),
-                ("log_csv", "")])
+                ("destino", 1), ("log_csv", "")])
             g = lambda n: self.get_parameter(n).value
-            self.c = Core(modo=g("modo"), vueltas=int(g("vueltas")), lado=float(g("lado")),
+            self.c = Core(modo=g("modo"), vueltas=int(g("vueltas")), lado=float(g("lado")), destino=int(g("destino")),
                           v=float(g("linear_speed")),
                           w_max=float(g("max_angular")), cd=float(g("cd")), ca=float(g("ca")),
                           freno=float(g("freno")), t_parada=float(g("t_parada")),
