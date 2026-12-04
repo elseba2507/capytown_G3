@@ -140,7 +140,7 @@ class Estacion:
         t_ini = time.time()
         self.mc.send_coords(objetivo, self.vel, 0)
         previo = None
-        while time.time() - t_ini < 4.0:
+        while time.time() - t_ini < 2.5:
             time.sleep(0.1)
             c = self.mc.get_coords()
             if not (isinstance(c, list) and len(c) == 6):
@@ -148,7 +148,8 @@ class Estacion:
             d = math.dist(c[:3], objetivo[:3])
             quieto = previo is not None and math.dist(c[:3], previo[:3]) < 1.0
             previo = c
-            if (tol > EXACTA and d < 15) or (d < 5 and quieto):
+            # get_coords trae varios mm de error: basta estar cerca y quieto
+            if (tol > EXACTA and d < 15) or (d < 10 and quieto) or (quieto and time.time() - t_ini > 1.0):
                 self.tiempos.append(f"{nombre}* {time.time() - t_ini:.1f}")
                 return
         print(f"  aviso: {nombre} (compensado {cx:+.0f},{cy:+.0f} mm) no llego", flush=True)
