@@ -198,8 +198,8 @@ class Estacion:
         """Antes de que llegue el carrito (no cuenta en el pit)."""
         time.sleep(0.3); self.pinza(ABIERTA, 1.0)
         if self.rol == 1 and not self.a.alternar:         # espera con el cubo A en la mano
-            # 1.a carga de BANDEJA, 2.a de BANDEJA2, 3.a de BANDEJA3 (si estan enseñadas): sin humanos
-            lugares = [b for b in ("BANDEJA", "BANDEJA2", "BANDEJA3") if b in POSES and "SOBRE_" + b in POSES]
+            # 1.a carga de BANDEJA, 2.a de BANDEJA2, 3.a de BANDEJA3, 4.a de BANDEJA4 (si estan enseñadas): sin humanos
+            lugares = [b for b in ("BANDEJA", "BANDEJA2", "BANDEJA3", "BANDEJA4") if b in POSES and "SOBRE_" + b in POSES]
             lugar = lugares[min(self.cargas, len(lugares) - 1)]
             self.cargas += 1
             print(f"  carga {self.cargas}: toma el cubo de {lugar}", flush=True)
