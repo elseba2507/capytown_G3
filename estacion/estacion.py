@@ -84,6 +84,7 @@ class Estacion:
         self.mc.power_on()
         time.sleep(1)
         self.ocupada = False
+        self.n_pit = 0                        # --alternar: pits hechos (par: entrega el de la bandeja)
         self.cargas = 0                       # E1: cuantos cubos tomo ya (cada vuelta toma de otra bandeja)
         self.delta = (0.0, 0.0)
         self.tiempos = []
@@ -174,8 +175,10 @@ class Estacion:
 
     def dejar(self, lugar):
         destino = lugar
-        if lugar == "CUNA" and self.a.alto_cuna:          # --alto_cuna 1 o 2: suelta mas arriba
+        if lugar == "CUNA" and self.a.alto_cuna:          # --alto_cuna 1..4: suelta mas arriba
             destino = f"CUNA_{self.a.alto_cuna}CM"
+        if lugar == "BANDEJA" and self.a.alto_bandeja:    # --alternar: deja a la altura a la que agarra
+            destino = f"BANDEJA_{self.a.alto_bandeja}CM"
         mover = self.ir_cuna if lugar == "CUNA" else self.ir
         arriba = "PASO_CUNA" if lugar == "CUNA" and self.a.alto_cuna >= 3 else "SOBRE_" + lugar
         (self.ir if arriba == "PASO_CUNA" else mover)(arriba, PASO); mover(destino)
@@ -194,7 +197,7 @@ class Estacion:
     def preparar(self):
         """Antes de que llegue el carrito (no cuenta en el pit)."""
         time.sleep(0.3); self.pinza(ABIERTA, 1.0)
-        if self.rol == 1:                                 # espera con el cubo A en la mano
+        if self.rol == 1 and not self.a.alternar:         # espera con el cubo A en la mano
             # 1.a carga de BANDEJA, 2.a de BANDEJA2, 3.a de BANDEJA3 (si estan enseñadas): sin humanos
             lugares = [b for b in ("BANDEJA", "BANDEJA2", "BANDEJA3") if b in POSES and "SOBRE_" + b in POSES]
             lugar = lugares[min(self.cargas, len(lugares) - 1)]
@@ -206,6 +209,13 @@ class Estacion:
         # espera ALTO (8 cm): la cuna llega con el carro y no debe chocar con la pinza
 
     def pit(self):
+        if self.a.alternar:          # sin reponer cubos: el que llega va al lugar libre y se entrega el otro
+            libre, lleno = ("RECEP", "BANDEJA") if self.n_pit % 2 == 0 else ("BANDEJA", "RECEP")
+            print(f"  pit {self.n_pit + 1}: cuna -> {libre}, {lleno} -> cuna", flush=True)
+            self.sacar_de_cuna(); self.dejar(libre)
+            self.tomar(lleno); self.dejar("CUNA")
+            self.n_pit += 1
+            return
         if self.rol == 1:
             self.dejar("CUNA")
         elif self.rol in (2, 3):
@@ -286,6 +296,8 @@ if __name__ == "__main__":
                     help="corrige la posicion de la cuna segun dx, dy, dth del carro (send_coords)")
     ap.add_argument("--alto_cuna", type=int, default=0, choices=[0, 1, 2, 3, 4],
                     help="cm mas arriba de CUNA donde suelta el cubo nuevo (0 = en CUNA)")
+    ap.add_argument("--alternar", action="store_true",
+                    help="cada pit: el cubo de la cuna va al lugar libre (recepcion o bandeja) y el otro a la cuna")
     est = Estacion(ap.parse_args())
     try:
         while True:
