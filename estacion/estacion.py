@@ -85,6 +85,8 @@ class Estacion:
         time.sleep(1)
         self.ocupada = False
         self.n_pit = 0                        # --alternar: pits hechos (par: entrega el de la bandeja)
+        self.descargas = 0                    # E4: cuantos cubos solto ya (cada vez en otro lugar)
+        self.tiene_cubo = False
         self.cargas = 0                       # E1: cuantos cubos tomo ya (cada vuelta toma de otra bandeja)
         self.delta = (0.0, 0.0)
         self.tiempos = []
@@ -186,7 +188,13 @@ class Estacion:
         (self.ir if arriba == "PASO_CUNA" else mover)(arriba, 6.0)         # la pinza ya salio del cubo
 
     def soltar_en_recep(self):
-        self.ir("SOBRE_RECEP", 6.0)          # lo suelta desde ~2 cm, sin esperar a que el brazo quede quieto
+        lugar = "SOBRE_RECEP"
+        if self.rol == 4:                    # E4: cada descarga en otro lugar (SOBRE_RECEP2..4 si estan enseñadas)
+            lugares = [r for r in ("SOBRE_RECEP", "SOBRE_RECEP2", "SOBRE_RECEP3", "SOBRE_RECEP4") if r in POSES]
+            lugar = lugares[min(self.descargas, len(lugares) - 1)]
+            self.descargas += 1
+            print(f"  descarga {self.descargas}: suelta en {lugar}", flush=True)
+        self.ir(lugar, 6.0)                  # lo suelta desde ~2 cm, sin esperar a que el brazo quede quieto
         self.pinza(ABIERTA, 0.3)
 
     def sacar_de_cuna(self):                 # preparar ya dejo la pinza abierta
@@ -200,10 +208,16 @@ class Estacion:
         if self.rol == 1 and not self.a.alternar:         # espera con el cubo A en la mano
             # 1.a carga de BANDEJA, 2.a de BANDEJA2, 3.a de BANDEJA3, 4.a de BANDEJA4 (si estan enseñadas): sin humanos
             lugares = [b for b in ("BANDEJA", "BANDEJA2", "BANDEJA3", "BANDEJA4") if b in POSES and "SOBRE_" + b in POSES]
-            lugar = lugares[min(self.cargas, len(lugares) - 1)]
+            if self.cargas >= len(lugares):               # ya no quedan cubos: espera vacio
+                print("  sin cubos para cargar: espera con la pinza vacia", flush=True)
+                self.tiene_cubo = False
+                self.ir("PASO_CUNA")
+                return
+            lugar = lugares[self.cargas]
             self.cargas += 1
             print(f"  carga {self.cargas}: toma el cubo de {lugar}", flush=True)
             self.tomar(lugar); self.ir("PASO_CUNA")
+            self.tiene_cubo = True
         else:
             self.ir("PASO_CUNA")
         # espera ALTO (8 cm): la cuna llega con el carro y no debe chocar con la pinza
@@ -217,7 +231,8 @@ class Estacion:
             self.n_pit += 1
             return
         if self.rol == 1:
-            self.dejar("CUNA")
+            if self.tiene_cubo:
+                self.dejar("CUNA")
         elif self.rol in (2, 3):
             self.sacar_de_cuna(); self.soltar_en_recep()
             self.tomar("BANDEJA"); self.dejar("CUNA")
