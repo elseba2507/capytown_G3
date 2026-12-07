@@ -61,6 +61,68 @@ PIEZA_TRAE = {1: None, 2: "A", 3: "B", 4: "C"}      # lo que el carrito trae a c
 PIEZA_DEJA = {1: "A", 2: "B", 3: "C", 4: None}      # lo que la estacion le deja
 
 
+# Cinematica del MyCobot 280 (DH del fabricante), para compensar por angulos en cualquier brazo
+# (algunos no obedecen send_coords). Probada contra get_coords: difiere 2-3 mm.
+DH = [(0, 131.22, 0, math.pi / 2), (-math.pi / 2, 0, -110.4, 0), (0, 0, -96, 0),
+      (-math.pi / 2, 63.4, 0, math.pi / 2), (math.pi / 2, 75.05, 0, -math.pi / 2), (0, 45.6, 0, 0)]
+
+
+def fk(q):
+    """Posicion (x, y, z) en mm de la pinza para los angulos q (grados)."""
+    M = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    for qi, (off, d, a, al) in zip(q, DH):
+        th = math.radians(qi) + off
+        ct, st, ca, sa = math.cos(th), math.sin(th), math.cos(al), math.sin(al)
+        T = [[ct, -st * ca, st * sa, a * ct], [st, ct * ca, -ct * sa, a * st], [0, sa, ca, d], [0, 0, 0, 1]]
+        M = [[sum(M[i][k] * T[k][j] for k in range(4)) for j in range(4)] for i in range(4)]
+    return [M[0][3], M[1][3], M[2][3]]
+
+
+def desplazar(q, dx, dy, dz=0.0, max_cambio=20.0):
+    """Angulos para mover la pinza (dx, dy, dz) mm desde q, sin cambiar su inclinacion (J4 compensa J2+J3).
+    Minimos cuadrados amortiguados, pasos chicos. Si haria falta mover mucho una articulacion (brazo casi
+    estirado) corrige solo lo que puede sin pasar de max_cambio grados."""
+    def con(v):
+        b = list(q); b[0] += v[0]; b[1] += v[1]; b[2] += v[2]; b[3] -= v[1] + v[2]
+        return b
+    p0, v = fk(q), [0.0, 0.0, 0.0]
+    obj = [p0[0] + dx, p0[1] + dy, p0[2] + dz]
+    lam2 = 4.0
+    for _ in range(30):
+        pv = fk(con(v))
+        e = [obj[i] - pv[i] for i in range(3)]
+        if max(abs(x) for x in e) < 0.3:
+            break
+        J = []                                             # J[i][j] = d pos_i / d v_j  (mm por grado)
+        for j in range(3):
+            w = list(v); w[j] += 0.2
+            pw = fk(con(w))
+            for i in range(3):
+                if j == 0:
+                    J.append([0.0, 0.0, 0.0])
+                J[i][j] = (pw[i] - pv[i]) / 0.2
+        A = [[sum(J[i][k] * J[j][k] for k in range(3)) + (lam2 if i == j else 0) for j in range(3)] for i in range(3)]
+        y = solve3(A, e)                                   # (J J^T + l^2 I) y = e ;  dv = J^T y
+        dv = [sum(J[i][j] * y[i] for i in range(3)) for j in range(3)]
+        dv = [max(-3.0, min(3.0, x)) for x in dv]          # pasos de a lo mas 3 grados
+        nv = [v[i] + dv[i] for i in range(3)]
+        if max(abs(nv[0]), abs(nv[1]), abs(nv[2]), abs(nv[1] + nv[2])) > max_cambio:
+            break
+        v = nv
+    return [round(x, 2) for x in con(v)]
+
+
+def solve3(A, b):
+    M = [list(A[r]) + [b[r]] for r in range(3)]
+    for c in range(3):
+        m = max(range(c, 3), key=lambda r: abs(M[r][c])); M[c], M[m] = M[m], M[c]
+        for r in range(3):
+            if r != c and M[c][c]:
+                f = M[r][c] / M[c][c]
+                M[r] = [M[r][k] - f * M[c][k] for k in range(4)]
+    return [M[i][3] / M[i][i] if M[i][i] else 0.0 for i in range(3)]
+
+
 class BrazoSim:
     """Para probar sin JetCobot: solo espera un poco en cada movimiento."""
     def send_angles(self, a, v): time.sleep(0.6)
@@ -102,8 +164,8 @@ class Estacion:
         print(f"estacion E{self.num} lista, rol {self.rol} (broker {a.broker})", flush=True)
 
     # ---- movimientos ----
-    def ir(self, nombre, tol=EXACTA, t_max=8.0):
-        objetivo = POSES[nombre]
+    def ir(self, nombre, tol=EXACTA, t_max=8.0, objetivo=None):
+        objetivo = objetivo or POSES[nombre]
         t_ini = time.time()
         self.mc.send_angles(objetivo, self.vel)
         if isinstance(self.mc, BrazoSim):
@@ -135,8 +197,9 @@ class Estacion:
         dx: el carro paro adelante; dy: paro a su izquierda (lejos del brazo); dth: girado a la izquierda."""
         dx, dy, dth = pose.get("dx", 0.0), pose.get("dy", 0.0), math.radians(pose.get("dth", 0.0))
         adelante = dx + 0.11 * math.sin(dth)               # la cuna esta a 11 cm a la derecha del centro
-        r = math.hypot(*CUNA_XYZ[:2])
-        izq = (CUNA_XYZ[0] / r, CUNA_XYZ[1] / r)           # del brazo hacia el carro = izquierda del carro
+        cuna = fk(POSES["TOMAR_CUNA"])                     # donde esta la cuna para ESTE brazo (sus poses)
+        r = math.hypot(cuna[0], cuna[1])
+        izq = (cuna[0] / r, cuna[1] / r)                   # del brazo hacia el carro = izquierda del carro
         frente = (izq[1], -izq[0])                         # 90 grados a la derecha de "izquierda"
         cx = 1000 * (adelante * frente[0] + dy * izq[0])
         cy = 1000 * (adelante * frente[1] + dy * izq[1])
@@ -144,28 +207,12 @@ class Estacion:
         return (max(-lim, min(lim, cx)), max(-lim, min(lim, cy)))
 
     def ir_cuna(self, nombre, tol=EXACTA):
-        """Como ir(), pero en la cuna corrige por la pose del carro (si --compensar y vale la pena)."""
+        """Como ir(), pero en la cuna corrige por la pose del carro (si --compensar y vale la pena).
+        Corrige por angulos con la cinematica del brazo (sirve aunque el brazo no obedezca send_coords)."""
         cx, cy = self.delta
-        if not self.a.compensar or math.hypot(cx, cy) < 3.0 or isinstance(self.mc, BrazoSim):
+        if not self.a.compensar or math.hypot(cx, cy) < 3.0:
             return self.ir(nombre, tol)
-        x, y, z = CUNA_XYZ
-        objetivo = [x + cx, y + cy, z + ALTURA[nombre], *CUNA_ROT]
-        t_ini = time.time()
-        self.mc.send_coords(objetivo, self.vel, 0)
-        previo = None
-        while time.time() - t_ini < 2.5:
-            time.sleep(0.1)
-            c = self.mc.get_coords()
-            if not (isinstance(c, list) and len(c) == 6):
-                continue
-            d = math.dist(c[:3], objetivo[:3])
-            quieto = previo is not None and math.dist(c[:3], previo[:3]) < 1.0
-            previo = c
-            # get_coords trae varios mm de error: basta estar cerca y quieto
-            if (tol > EXACTA and d < 15) or (d < 10 and quieto) or (quieto and time.time() - t_ini > 1.0):
-                self.tiempos.append(f"{nombre}* {time.time() - t_ini:.1f}")
-                return
-        print(f"  aviso: {nombre} (compensado {cx:+.0f},{cy:+.0f} mm) no llego", flush=True)
+        return self.ir(nombre + "*", tol, objetivo=desplazar(POSES[nombre], cx, cy))
 
     def tomar(self, lugar):                  # llega con la pinza ya abierta
         destino = lugar
