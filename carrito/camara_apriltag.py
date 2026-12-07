@@ -12,8 +12,12 @@ Lee la camara con OpenCV, busca AprilTag 36h11 y publica donde esta la CAMARA re
 
 Necesita camara.yaml de calibrar_camara.py (K y distorsion del lente).
     python3 camara_apriltag.py --ros-args -p calib:=camara.yaml
+
+Video en vivo para el tablero (MJPEG): http://IP_DEL_CARRO:8081/video  (-p video_port:=0 lo apaga)
 """
 import math
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
 import numpy as np
@@ -25,7 +29,7 @@ from geometry_msgs.msg import PoseStamped
 class CamaraAprilTag(Node):
     def __init__(self):
         super().__init__("camara_apriltag")
-        self.declare_parameters("", [("dev", 0), ("calib", "camara.yaml"), ("tam", 0.06), ("hz", 15.0)])
+        self.declare_parameters("", [("dev", 0), ("calib", "camara.yaml"), ("tam", 0.06), ("hz", 15.0), ("video_port", 8081)])
         g = lambda n: self.get_parameter(n).value
         fs = cv2.FileStorage(g("calib"), cv2.FILE_STORAGE_READ)
         self.K, self.D = fs.getNode("K").mat(), fs.getNode("dist").mat()
@@ -45,13 +49,41 @@ class CamaraAprilTag(Node):
         self.pub = self.create_publisher(PoseStamped, "/tag/pose", 10)
         self.create_timer(1.0 / float(g("hz")), self.loop)
         self.ultimas = {}                   # por tag: ultimas lecturas, para mostrar la mediana
+        self.jpg = None                     # ultimo cuadro en JPEG, para el video en vivo
+        if int(g("video_port")):
+            self.servir_video(int(g("video_port")))
         self.get_logger().info(f"camara_apriltag listo: fx {self.K[0, 0]:.0f} fy {self.K[1, 1]:.0f} -> /tag/pose")
+
+    def servir_video(self, puerto):
+        nodo = self
+
+        class Video(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=cuadro")
+                self.end_headers()
+                try:
+                    while True:
+                        j = nodo.jpg
+                        if j is not None:
+                            self.wfile.write(b"--cuadro\r\nContent-Type: image/jpeg\r\n\r\n" + j + b"\r\n")
+                        threading.Event().wait(0.1)          # ~10 cuadros por segundo
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        srv = ThreadingHTTPServer(("0.0.0.0", puerto), Video)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.get_logger().info(f"video en vivo: http://IP_DEL_CARRO:{puerto}/video")
 
     def loop(self):
         ok, img = self.cam.read()
         if not ok:
             return
         esquinas, ids, _ = self.det.detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+        self.publicar_video(img, esquinas, ids)
         if ids is None:
             return
         for c, i in zip(esquinas, ids.ravel()):
@@ -75,6 +107,15 @@ class CamaraAprilTag(Node):
                 d, l, g = np.median(np.array(u), axis=0)
                 self.get_logger().info(f"tag {int(i)} (mediana de 30): dist {d:.1f} cm  lat {l:+.1f} cm  giro {g:+.1f} deg")
                 u.clear()
+
+
+    def publicar_video(self, img, esquinas, ids):
+        v = img.copy()
+        if ids is not None:
+            cv2.aruco.drawDetectedMarkers(v, esquinas, ids)
+        ok, j = cv2.imencode(".jpg", v, [cv2.IMWRITE_JPEG_QUALITY, 60])
+        if ok:
+            self.jpg = j.tobytes()
 
 
 def main():
