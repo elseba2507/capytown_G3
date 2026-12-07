@@ -41,6 +41,7 @@ Uso (desde la carpeta final/ del robot):
     (lado del cuadrado o largo de la recta: -p lado:=1.5; por defecto 2.0 m como en la carrera)
     python3 ejecutor.py --ros-args -p modo:=tramo -p destino:=1 -p lado:=1.0 ...   (v3.4: un solo tramo recto
     de `lado` metros hasta la estacion `destino`, con acople y pit; el robot parte mirando hacia esa estacion)
+    v3.6: -p tol_pos:=0.015 acople mas exigente (reintenta si queda a mas de 1,5 cm)
     v3.5: -p tramos:=2 encadena tramos: destino:=1 tramos:=2 sale de E4, pit en E1, gira y pit en E2
     (-p reset_manual:=true -p t_parada:=20.0: en cada parada se pone el robot sobre la cruz, como un pit)
     (r_giro 0.055 y desvio 0.035 por defecto: corrimiento lateral al girar y por tramo, medidos el 30/11)
@@ -465,7 +466,7 @@ def main(args=None):
                 ("mqtt", False), ("broker", "localhost"), ("puerto", 1883), ("equipo", 8),
                 ("t_estacion", d.t_estacion), ("alfa", d.alfa), ("retro", d.retro),
                 ("t_par_reint", d.t_par_reint), ("alfa_ca", d.alfa_ca),
-                ("destino", 1), ("tramos", 1), ("log_csv", "")])
+                ("destino", 1), ("tramos", 1), ("tol_pos", d.tol_pos), ("log_csv", "")])
             g = lambda n: self.get_parameter(n).value
             self.c = Core(modo=g("modo"), vueltas=int(g("vueltas")), lado=float(g("lado")), destino=int(g("destino")), tramos=int(g("tramos")),
                           v=float(g("linear_speed")),
@@ -480,7 +481,7 @@ def main(args=None):
                           t_pred=float(g("t_pred")), estacion=bool(g("mqtt")),
                           t_estacion=float(g("t_estacion")), alfa=float(g("alfa")),
                           retro=float(g("retro")), t_par_reint=float(g("t_par_reint")),
-                          alfa_ca=float(g("alfa_ca")))
+                          alfa_ca=float(g("alfa_ca")), tol_pos=float(g("tol_pos")))
             self.enlace = None
             if g("mqtt"):                       # carrera: espera la largada y pide el pit a la estacion
                 import os
