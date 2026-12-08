@@ -1,0 +1,2 @@
+vuelta,estacion,t_llegada,t_pit,err_antes_cm,ang_antes_deg,err_despues_cm,ang_despues_deg,reintentos,cd,ca,err_odometria_cm
+1,2,17.4,26.9,55.9,-5.0,43.6,-2.1,2,0.9960,1.0300,65.1
