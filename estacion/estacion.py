@@ -252,7 +252,7 @@ class Estacion:
     def preparar(self):
         """Antes de que llegue el carrito (no cuenta en el pit)."""
         time.sleep(0.3); self.pinza(ABIERTA, 1.0)
-        if self.rol == 1 and not self.a.alternar:         # espera con el cubo A en la mano
+        if self.rol == 1 and not self.a.alternar and not self.a.demo:   # espera con el cubo A en la mano
             # 1.a carga de BANDEJA, 2.a de BANDEJA2, 3.a de BANDEJA3, 4.a de BANDEJA4 (si estan enseñadas): sin humanos
             lugares = [b for b in ("BANDEJA", "BANDEJA2", "BANDEJA3", "BANDEJA4") if b in POSES and "SOBRE_" + b in POSES]
             if self.cargas >= len(lugares):               # ya no quedan cubos: espera vacio
@@ -269,7 +269,26 @@ class Estacion:
             self.ir("PASO_CUNA")
         # espera ALTO (8 cm): la cuna llega con el carro y no debe chocar con la pinza
 
+    def vuelta_demo(self, k, cambios=True, pausa=0.0):
+        """Demo con un brazo: los 4 roles sobre la cuna con el cubo de la posicion k de E1 (0..3).
+        E1 lo carga, E2 y E3 lo sacan y lo vuelven a dejar, E4 lo devuelve a su lugar."""
+        lugar = ("BANDEJA", "BANDEJA2", "BANDEJA3", "BANDEJA4")[k]
+        print(f"  E1 carga: toma el cubo de {lugar} y lo deja en la cuna", flush=True)
+        self.tomar(lugar); self.dejar("CUNA"); time.sleep(pausa)
+        for e in (("E2", "E3") if cambios else ()):
+            print(f"  {e} cambia: saca el cubo de la cuna y deja uno en la cuna", flush=True)
+            self.sacar_de_cuna(); self.dejar("CUNA"); time.sleep(pausa)
+        print(f"  E4 descarga: saca el cubo de la cuna y lo devuelve a {lugar}", flush=True)
+        self.sacar_de_cuna(); self.dejar(lugar)
+
     def pit(self):
+        if self.a.demo:              # demo: cada llegada del carro = una vuelta con los 4 roles
+            lugares = [b for b in ("BANDEJA", "BANDEJA2", "BANDEJA3", "BANDEJA4") if b in POSES and "SOBRE_" + b in POSES]
+            k = self.n_pit % len(lugares)
+            print(f"  DEMO vuelta {self.n_pit + 1}: posicion {lugares[k]}", flush=True)
+            self.vuelta_demo(k, cambios=not self.a.sin_cambios, pausa=self.a.pausa)
+            self.n_pit += 1
+            return
         if self.a.alternar:          # sin reponer cubos: el que llega va al lugar libre y se entrega el otro
             libre, lleno = ("RECEP", "BANDEJA") if self.n_pit % 2 == 0 else ("BANDEJA", "RECEP")
             print(f"  pit {self.n_pit + 1}: cuna -> {libre}, {lleno} -> cuna", flush=True)
@@ -360,6 +379,10 @@ if __name__ == "__main__":
                     help="cm mas arriba de CUNA donde suelta el cubo nuevo (0 = en CUNA)")
     ap.add_argument("--alternar", action="store_true",
                     help="cada pit: el cubo de la cuna va al lugar libre (recepcion o bandeja) y el otro a la cuna")
+    ap.add_argument("--demo", action="store_true",
+                    help="demo con un brazo: en cada pit hace los 4 roles (E1 carga, E2 y E3 cambian, E4 descarga)")
+    ap.add_argument("--sin_cambios", action="store_true", help="--demo sin E2 ni E3")
+    ap.add_argument("--pausa", type=float, default=0.0, help="--demo: segundos quieto entre roles")
     est = Estacion(ap.parse_args())
     try:
         while True:

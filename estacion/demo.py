@@ -36,10 +36,6 @@ class Demo(Estacion):
         self.delta = (0.0, 0.0)
         self.tiempos = []
 
-    def rol_txt(self, txt):
-        print(f"  {txt}", flush=True)
-        self.tiempos = []
-
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -54,7 +50,7 @@ def main():
     ap.add_argument("--alto_cuna", type=int, default=0, choices=[0, 1, 2, 3, 4])
     ap.add_argument("--t_cerrar", type=float, default=1.0)
     a = ap.parse_args()
-    a.compensar = False
+    a.compensar, a.demo, a.alternar = False, True, False
 
     faltan = [n for n in LUGARES[:a.vueltas] if n not in POSES or "SOBRE_" + n not in POSES]
     if faltan:
@@ -74,19 +70,9 @@ def main():
         n += 1
         t_carrera = time.time()
         for k in range(a.vueltas):
-            lugar = LUGARES[k]
-            print(f"=== VUELTA {k + 1} ({lugar}) ===", flush=True)
+            print(f"=== VUELTA {k + 1} ({LUGARES[k]}) ===", flush=True)
             t = time.time()
-            d.rol_txt(f"E1 carga: toma el cubo de {lugar} y lo deja en la cuna")
-            d.tomar(lugar); d.dejar("CUNA")
-            time.sleep(a.pausa)
-            if not a.sin_cambios:
-                for e in ("E2", "E3"):
-                    d.rol_txt(f"{e} cambia: saca el cubo de la cuna y deja uno en la cuna")
-                    d.sacar_de_cuna(); d.dejar("CUNA")
-                    time.sleep(a.pausa)
-            d.rol_txt(f"E4 descarga: saca el cubo de la cuna y lo devuelve a {lugar}")
-            d.sacar_de_cuna(); d.dejar(lugar)
+            d.vuelta_demo(k, cambios=not a.sin_cambios, pausa=a.pausa)
             d.ir("PASO_CUNA")
             print(f"  vuelta {k + 1}: {time.time() - t:.1f} s", flush=True)
             time.sleep(a.pausa)
