@@ -219,7 +219,7 @@ class Estacion:
         Asi el cubo no pasa rozando el carro (la camara) al ir de la cuna a la bandeja y al volver."""
         if getattr(self.a, "por_arriba", False):
             alto = list(POSES["PASO_CUNA"]); alto[0] = POSES["SOBRE_" + lugar][0]
-            self.ir("ALTO_" + lugar, PASO, objetivo=alto)
+            self.ir("ALTO_" + lugar, 6.0, objetivo=alto)       # 6 grados: llega de verdad arriba, no corta por abajo
 
     def tomar(self, lugar):                  # llega con la pinza ya abierta
         destino = lugar
