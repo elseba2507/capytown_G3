@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Demo con UN brazo y el carro quieto: la carrera completa (4 vueltas) en una sola estacion.
 
-En cada vuelta k el brazo hace los cuatro roles sobre la cuna del carro:
-    E1 carga     : toma el cubo de la posicion k de E1 (BANDEJA, BANDEJA2, BANDEJA3, BANDEJA4) y lo deja en la cuna
-    E2 cambia    : saca el cubo de la cuna y lo vuelve a dejar (simula el intercambio)
-    E3 cambia    : igual que E2
-    E4 descarga  : saca el cubo de la cuna y lo devuelve a la posicion k, donde estaba
-Al terminar, los 4 cubos quedan en el mismo sitio que al empezar: se puede repetir.
+Cada vuelta es una carrera E1 -> E4 sobre la cuna del carro, con cubos distintos:
+    E1 pone          : toma el cubo del lugar k y lo deja en la cuna
+    E2 quita y pone  : devuelve ese cubo a su lugar y deja en la cuna el del lugar k+1
+    E3 quita y pone  : igual, con el del lugar k+2
+    E4 quita         : saca el cubo de la cuna y lo devuelve a su lugar
+Cada vuelta empieza por otro cubo (BANDEJA, BANDEJA2, BANDEJA3, BANDEJA4) y al final todos quedan donde estaban.
 
 Usa las posiciones de este brazo (poses_extra.json) y los mismos movimientos que estacion.py. Sin MQTT.
     python3 demo.py --alto_cuna 4 --alto_bandeja 1 --t_cerrar 0.8            # 4 vueltas
@@ -40,7 +40,7 @@ class Demo(Estacion):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--vueltas", type=int, default=4, choices=[1, 2, 3, 4])
-    ap.add_argument("--sin_cambios", action="store_true", help="salta E2 y E3")
+    ap.add_argument("--sin_cambios", action="store_true", help="solo E1 pone y E4 quita")
     ap.add_argument("--repetir", action="store_true", help="repite la carrera hasta Ctrl+C")
     ap.add_argument("--pausa", type=float, default=1.0, help="segundos quieto entre roles (para el publico)")
     ap.add_argument("--puerto", default="/dev/ttyUSB0")
@@ -70,7 +70,7 @@ def main():
         n += 1
         t_carrera = time.time()
         for k in range(a.vueltas):
-            print(f"=== VUELTA {k + 1} ({LUGARES[k]}) ===", flush=True)
+            print(f"=== CARRERA {k + 1}: empieza con el cubo de {LUGARES[k]} ===", flush=True)
             t = time.time()
             d.vuelta_demo(k, cambios=not a.sin_cambios, pausa=a.pausa)
             d.ir("PASO_CUNA")

@@ -270,16 +270,22 @@ class Estacion:
         # espera ALTO (8 cm): la cuna llega con el carro y no debe chocar con la pinza
 
     def vuelta_demo(self, k, cambios=True, pausa=0.0):
-        """Demo con un brazo: los 4 roles sobre la cuna con el cubo de la posicion k de E1 (0..3).
-        E1 lo carga, E2 y E3 lo sacan y lo vuelven a dejar, E4 lo devuelve a su lugar."""
-        lugar = ("BANDEJA", "BANDEJA2", "BANDEJA3", "BANDEJA4")[k]
-        print(f"  E1 carga: toma el cubo de {lugar} y lo deja en la cuna", flush=True)
-        self.tomar(lugar); self.dejar("CUNA"); time.sleep(pausa)
-        for e in (("E2", "E3") if cambios else ()):
-            print(f"  {e} cambia: saca el cubo de la cuna y deja uno en la cuna", flush=True)
-            self.sacar_de_cuna(); self.dejar("CUNA"); time.sleep(pausa)
-        print(f"  E4 descarga: saca el cubo de la cuna y lo devuelve a {lugar}", flush=True)
-        self.sacar_de_cuna(); self.dejar(lugar)
+        """Demo con un brazo: una carrera E1 -> E4 sobre la cuna con cubos distintos.
+        E1 pone el cubo del lugar k; E2 lo quita (lo devuelve a su lugar) y pone el del lugar k+1;
+        E3 igual con el siguiente; E4 solo quita. Al final cada cubo queda donde estaba."""
+        L = [b for b in ("BANDEJA", "BANDEJA2", "BANDEJA3", "BANDEJA4") if b in POSES and "SOBRE_" + b in POSES]
+        c0, c1, c2 = (L[(k + i) % len(L)] for i in range(3))
+        print(f"  E1 pone: toma el cubo de {c0} y lo deja en la cuna", flush=True)
+        self.tomar(c0); self.dejar("CUNA"); time.sleep(pausa)
+        ultimo = c0
+        if cambios:
+            for e, nuevo in (("E2", c1), ("E3", c2)):
+                print(f"  {e} quita y pone: el de la cuna vuelve a {ultimo}, deja el de {nuevo} en la cuna", flush=True)
+                self.sacar_de_cuna(); self.dejar(ultimo)
+                self.tomar(nuevo); self.dejar("CUNA"); time.sleep(pausa)
+                ultimo = nuevo
+        print(f"  E4 quita: saca el cubo de la cuna y lo devuelve a {ultimo}", flush=True)
+        self.sacar_de_cuna(); self.dejar(ultimo)
 
     def pit(self):
         if self.a.demo:              # demo: cada llegada del carro = una vuelta con los 4 roles
