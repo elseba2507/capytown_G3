@@ -214,13 +214,22 @@ class Estacion:
             return self.ir(nombre, tol)
         return self.ir(nombre + "*", tol, objetivo=desplazar(POSES[nombre], cx, cy))
 
+    def arriba_de(self, lugar):
+        """--por_arriba: gira la base con el brazo alto (como en PASO_CUNA) y recien ahi baja.
+        Asi el cubo no pasa rozando el carro (la camara) al ir de la cuna a la bandeja y al volver."""
+        if getattr(self.a, "por_arriba", False):
+            alto = list(POSES["PASO_CUNA"]); alto[0] = POSES["SOBRE_" + lugar][0]
+            self.ir("ALTO_" + lugar, PASO, objetivo=alto)
+
     def tomar(self, lugar):                  # llega con la pinza ya abierta
         destino = lugar
         if lugar == "BANDEJA" and self.a.alto_bandeja:    # --alto_bandeja 1 o 2: agarra mas arriba
             destino = f"BANDEJA_{self.a.alto_bandeja}CM"
+        self.arriba_de(lugar)
         self.ir("SOBRE_" + lugar, PASO); self.ir(destino)
         self.pinza(CERRADA, self.a.t_cerrar)
         self.ir("SOBRE_" + lugar, 8.0)
+        self.arriba_de(lugar)
 
     def dejar(self, lugar):
         destino = lugar
@@ -229,10 +238,14 @@ class Estacion:
         if lugar == "BANDEJA" and self.a.alto_bandeja:    # --alternar: deja a la altura a la que agarra
             destino = f"BANDEJA_{self.a.alto_bandeja}CM"
         mover = self.ir_cuna if lugar == "CUNA" else self.ir
+        if lugar != "CUNA":
+            self.arriba_de(lugar)
         arriba = "PASO_CUNA" if lugar == "CUNA" and self.a.alto_cuna >= 3 else "SOBRE_" + lugar
         (self.ir if arriba == "PASO_CUNA" else mover)(arriba, PASO); mover(destino)
         time.sleep(0.3); self.pinza(ABIERTA, 1.0)
         (self.ir if arriba == "PASO_CUNA" else mover)(arriba, 6.0)         # la pinza ya salio del cubo
+        if lugar != "CUNA":
+            self.arriba_de(lugar)
 
     def soltar_en_recep(self):
         lugar = "SOBRE_RECEP"
@@ -385,6 +398,8 @@ if __name__ == "__main__":
                     help="cm mas arriba de CUNA donde suelta el cubo nuevo (0 = en CUNA)")
     ap.add_argument("--alternar", action="store_true",
                     help="cada pit: el cubo de la cuna va al lugar libre (recepcion o bandeja) y el otro a la cuna")
+    ap.add_argument("--por_arriba", action="store_true",
+                    help="gira la base con el brazo alto antes de bajar a la bandeja (no roza el carro)")
     ap.add_argument("--demo", action="store_true",
                     help="demo con un brazo: en cada pit hace los 4 roles (E1 carga, E2 y E3 cambian, E4 descarga)")
     ap.add_argument("--sin_cambios", action="store_true", help="--demo sin E2 ni E3")

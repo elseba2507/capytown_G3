@@ -49,7 +49,9 @@ def main():
     ap.add_argument("--alto_bandeja", type=int, default=0, choices=[0, 1, 2])
     ap.add_argument("--alto_cuna", type=int, default=0, choices=[0, 1, 2, 3, 4])
     ap.add_argument("--t_cerrar", type=float, default=1.0)
+    ap.add_argument("--directo", action="store_true", help="sin pasar por arriba (mas rapido, puede rozar el carro)")
     a = ap.parse_args()
+    a.por_arriba = not a.directo
     a.compensar, a.demo, a.alternar = False, True, False
 
     faltan = [n for n in LUGARES[:a.vueltas] if n not in POSES or "SOBRE_" + n not in POSES]
