@@ -235,14 +235,34 @@ class Estacion:
         for nombre, q in (pasos if bajando else pasos[::-1]):
             self.ir(nombre, 6.0, objetivo=q)       # 6 grados: llega de verdad, no corta por abajo
 
+    def recto(self, nombre, desde, hasta, tol=EXACTA, paso=15.0):
+        """Sube o baja RECTO (mismo x, y) de 'desde' a 'hasta' en tramos de ~1,5 cm.
+        Con un solo send_angles cada articulacion termina a su tiempo y la pinza hace una curva:
+        en la bajada de 6 cm se hundia hasta ~2 cm bajo el punto de agarre y se corria ~1,5 cm
+        de lado (golpeaba la mesa y empujaba los cubos)."""
+        bajando = fk(desde)[2] > fk(hasta)[2]
+        bajo = hasta if bajando else desde
+        h = abs(fk(desde)[2] - fk(hasta)[2])
+        n = max(1, round(h / paso))
+        zs = [h * i / n for i in range(1, n)]
+        for i, z in enumerate(zs[::-1] if bajando else zs):
+            self.ir(f"{nombre}~{i + 1}", 5.0, objetivo=desplazar(bajo, 0, 0, z, max_cambio=90))
+        self.ir(nombre, tol, objetivo=hasta)
+
     def tomar(self, lugar):                  # llega con la pinza ya abierta
         destino = lugar
         if lugar == "BANDEJA" and self.a.alto_bandeja:    # --alto_bandeja 1 o 2: agarra mas arriba
             destino = f"BANDEJA_{self.a.alto_bandeja}CM"
         self.arriba_de(lugar, True)
-        self.ir("SOBRE_" + lugar, PASO); self.ir(destino)
-        self.pinza(CERRADA, self.a.t_cerrar)
-        self.ir("SOBRE_" + lugar, 8.0)
+        if getattr(self.a, "por_arriba", False):          # baja y sube RECTO (no empuja cubos ni toca la mesa)
+            self.ir("SOBRE_" + lugar, 5.0)
+            self.recto(destino, POSES["SOBRE_" + lugar], POSES[destino])
+            self.pinza(CERRADA, self.a.t_cerrar)
+            self.recto("SOBRE_" + lugar, POSES[destino], POSES["SOBRE_" + lugar], 6.0)
+        else:
+            self.ir("SOBRE_" + lugar, PASO); self.ir(destino)
+            self.pinza(CERRADA, self.a.t_cerrar)
+            self.ir("SOBRE_" + lugar, 8.0)
         self.arriba_de(lugar, False)
 
     def dejar(self, lugar):
@@ -254,6 +274,16 @@ class Estacion:
         mover = self.ir_cuna if lugar == "CUNA" else self.ir
         if lugar != "CUNA":
             self.arriba_de(lugar, True)
+        if lugar != "CUNA" and getattr(self.a, "por_arriba", False):
+            # mesa: baja RECTO y suelta --soltar_alto mm arriba del punto de agarre (no golpea la mesa)
+            sobre = POSES["SOBRE_" + lugar]
+            suelta = desplazar(POSES[destino], 0, 0, getattr(self.a, "soltar_alto", 0), max_cambio=30)
+            self.ir("SOBRE_" + lugar, 5.0)
+            self.recto("SUELTA_" + lugar, sobre, suelta)
+            time.sleep(0.3); self.pinza(ABIERTA, 1.0)
+            self.recto("SOBRE_" + lugar, suelta, sobre, 6.0)     # sube recto: los dedos no arrastran el cubo
+            self.arriba_de(lugar, False)
+            return
         arriba = "PASO_CUNA" if lugar == "CUNA" and self.a.alto_cuna >= 3 else "SOBRE_" + lugar
         (self.ir if arriba == "PASO_CUNA" else mover)(arriba, PASO); mover(destino)
         time.sleep(0.3); self.pinza(ABIERTA, 1.0)
@@ -415,6 +445,8 @@ if __name__ == "__main__":
     ap.add_argument("--alternar", action="store_true",
                     help="cada pit: el cubo de la cuna va al lugar libre (recepcion o bandeja) y el otro a la cuna")
     ap.add_argument("--abrir", type=int, default=100, help="cuanto abre la pinza (100 = todo; 50-70 = menos)")
+    ap.add_argument("--soltar_alto", type=float, default=15.0,
+                    help="--por_arriba: mm sobre el punto de agarre donde suelta el cubo en la mesa")
     ap.add_argument("--por_arriba", action="store_true",
                     help="gira la base con el brazo alto antes de bajar a la bandeja (no roza el carro)")
     ap.add_argument("--demo", action="store_true",
