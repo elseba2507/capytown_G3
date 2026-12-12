@@ -42,7 +42,7 @@ def main():
     ap.add_argument("--vueltas", type=int, default=4, choices=[1, 2, 3, 4])
     ap.add_argument("--sin_cambios", action="store_true", help="solo E1 pone y E4 quita")
     ap.add_argument("--repetir", action="store_true", help="repite la carrera hasta Ctrl+C")
-    ap.add_argument("--pausa", type=float, default=1.0, help="segundos quieto entre roles (para el publico)")
+    ap.add_argument("--pausa", type=float, default=0.0, help="segundos quieto entre roles (antes 1.0)")
     ap.add_argument("--puerto", default="/dev/ttyUSB0")
     ap.add_argument("--vel", type=int, default=100)
     ap.add_argument("--sim", action="store_true")
@@ -50,6 +50,7 @@ def main():
     ap.add_argument("--alto_cuna", type=int, default=0, choices=[0, 1, 2, 3, 4])
     ap.add_argument("--t_cerrar", type=float, default=1.0)
     ap.add_argument("--abrir", type=int, default=100, help="cuanto abre la pinza (100 = todo; 50-70 = menos)")
+    ap.add_argument("--t_abrir", type=float, default=0.5, help="segundos que espera con la pinza abriendose (antes 1.0)")
     ap.add_argument("--soltar_alto", type=float, default=15.0,
                     help="mm sobre el punto de agarre donde suelta el cubo en cada bandeja (antes 0)")
     ap.add_argument("--directo", action="store_true", help="sin pasar por arriba (mas rapido, puede rozar el carro)")
