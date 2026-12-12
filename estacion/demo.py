@@ -74,9 +74,9 @@ def main():
             t = time.time()
             d.vuelta_demo(k, cambios=not a.sin_cambios, pausa=a.pausa)
             d.ir("PASO_CUNA")
-            print(f"  vuelta {k + 1}: {time.time() - t:.1f} s", flush=True)
+            print(f"  carrera {k + 1}: {time.time() - t:.1f} s", flush=True)
             time.sleep(a.pausa)
-        print(f"CARRERA {n} TERMINADA en {time.time() - t_carrera:.1f} s: los cubos volvieron a su lugar", flush=True)
+        print(f"DEMO TERMINADA en {time.time() - t_carrera:.1f} s: los cubos volvieron a su lugar", flush=True)
         if not a.repetir:
             break
         time.sleep(3)
