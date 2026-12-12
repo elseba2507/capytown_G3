@@ -189,6 +189,8 @@ class Estacion:
 
     def pinza(self, valor, espera):
         # El brazo pierde una orden que llega pegada a la de la pinza: siempre una pausa despues.
+        if valor == ABIERTA:                           # --abrir N: abre menos (no toca los cubos de al lado)
+            valor = getattr(self.a, "abrir", ABIERTA) or ABIERTA
         self.mc.set_gripper_value(valor, 100)          # pinza a maxima velocidad
         time.sleep(max(espera, 0.15))
 
@@ -406,6 +408,7 @@ if __name__ == "__main__":
                     help="cm mas arriba de CUNA donde suelta el cubo nuevo (0 = en CUNA)")
     ap.add_argument("--alternar", action="store_true",
                     help="cada pit: el cubo de la cuna va al lugar libre (recepcion o bandeja) y el otro a la cuna")
+    ap.add_argument("--abrir", type=int, default=100, help="cuanto abre la pinza (100 = todo; 50-70 = menos)")
     ap.add_argument("--por_arriba", action="store_true",
                     help="gira la base con el brazo alto antes de bajar a la bandeja (no roza el carro)")
     ap.add_argument("--demo", action="store_true",

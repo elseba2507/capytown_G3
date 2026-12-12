@@ -49,6 +49,7 @@ def main():
     ap.add_argument("--alto_bandeja", type=int, default=0, choices=[0, 1, 2])
     ap.add_argument("--alto_cuna", type=int, default=0, choices=[0, 1, 2, 3, 4])
     ap.add_argument("--t_cerrar", type=float, default=1.0)
+    ap.add_argument("--abrir", type=int, default=100, help="cuanto abre la pinza (100 = todo; 50-70 = menos)")
     ap.add_argument("--directo", action="store_true", help="sin pasar por arriba (mas rapido, puede rozar el carro)")
     a = ap.parse_args()
     a.por_arriba = not a.directo
