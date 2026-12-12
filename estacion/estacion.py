@@ -260,6 +260,8 @@ class Estacion:
     def sacar_de_cuna(self):                 # preparar ya dejo la pinza abierta
         self.ir_cuna("SOBRE_CUNA", PASO); self.ir_cuna("TOMAR_CUNA")
         self.pinza(CERRADA, self.a.t_cerrar)
+        if getattr(self.a, "por_arriba", False):         # primero sube recto ~5 cm con el cubo: no roza la camara
+            self.ir("SUBE_CUNA", PASO, objetivo=desplazar(POSES["TOMAR_CUNA"], 0, 0, 53, max_cambio=45))
         self.ir("PASO_CUNA", PASO)
 
     def preparar(self):
