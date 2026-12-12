@@ -214,22 +214,28 @@ class Estacion:
             return self.ir(nombre, tol)
         return self.ir(nombre + "*", tol, objetivo=desplazar(POSES[nombre], cx, cy))
 
-    def arriba_de(self, lugar):
-        """--por_arriba: gira la base con el brazo alto (como en PASO_CUNA) y recien ahi baja.
-        Asi el cubo no pasa rozando el carro (la camara) al ir de la cuna a la bandeja y al volver."""
-        if getattr(self.a, "por_arriba", False):
-            alto = list(POSES["PASO_CUNA"]); alto[0] = POSES["SOBRE_" + lugar][0]
-            self.ir("ALTO_" + lugar, 6.0, objetivo=alto)       # 6 grados: llega de verdad arriba, no corta por abajo
+    def arriba_de(self, lugar, bajando):
+        """--por_arriba: entre la cuna y un lugar de la mesa el brazo viaja ALTO.
+        Bajando: gira la base con el brazo alto (como en PASO_CUNA), avanza alto hasta ~5 cm sobre la
+        posicion de arriba del lugar y recien ahi baja recto. Subiendo: el mismo camino al reves.
+        Asi el cubo no roza la camara del carro ni barre los otros cubos de la mesa."""
+        if not getattr(self.a, "por_arriba", False):
+            return
+        alto = list(POSES["PASO_CUNA"]); alto[0] = POSES["SOBRE_" + lugar][0]
+        encima = desplazar(POSES["SOBRE_" + lugar], 0, 0, 50, max_cambio=60)
+        pasos = [("ALTO_" + lugar, alto), ("ENCIMA_" + lugar, encima)]
+        for nombre, q in (pasos if bajando else pasos[::-1]):
+            self.ir(nombre, 6.0, objetivo=q)       # 6 grados: llega de verdad, no corta por abajo
 
     def tomar(self, lugar):                  # llega con la pinza ya abierta
         destino = lugar
         if lugar == "BANDEJA" and self.a.alto_bandeja:    # --alto_bandeja 1 o 2: agarra mas arriba
             destino = f"BANDEJA_{self.a.alto_bandeja}CM"
-        self.arriba_de(lugar)
+        self.arriba_de(lugar, True)
         self.ir("SOBRE_" + lugar, PASO); self.ir(destino)
         self.pinza(CERRADA, self.a.t_cerrar)
         self.ir("SOBRE_" + lugar, 8.0)
-        self.arriba_de(lugar)
+        self.arriba_de(lugar, False)
 
     def dejar(self, lugar):
         destino = lugar
@@ -239,13 +245,13 @@ class Estacion:
             destino = f"BANDEJA_{self.a.alto_bandeja}CM"
         mover = self.ir_cuna if lugar == "CUNA" else self.ir
         if lugar != "CUNA":
-            self.arriba_de(lugar)
+            self.arriba_de(lugar, True)
         arriba = "PASO_CUNA" if lugar == "CUNA" and self.a.alto_cuna >= 3 else "SOBRE_" + lugar
         (self.ir if arriba == "PASO_CUNA" else mover)(arriba, PASO); mover(destino)
         time.sleep(0.3); self.pinza(ABIERTA, 1.0)
         (self.ir if arriba == "PASO_CUNA" else mover)(arriba, 6.0)         # la pinza ya salio del cubo
         if lugar != "CUNA":
-            self.arriba_de(lugar)
+            self.arriba_de(lugar, False)
 
     def soltar_en_recep(self):
         lugar = "SOBRE_RECEP"
