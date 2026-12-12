@@ -224,7 +224,13 @@ class Estacion:
         if not getattr(self.a, "por_arriba", False):
             return
         alto = list(POSES["PASO_CUNA"]); alto[0] = POSES["SOBRE_" + lugar][0]
-        encima = desplazar(POSES["SOBRE_" + lugar], 0, 0, 50, max_cambio=60)
+        sobre = POSES["SOBRE_" + lugar]; p0 = fk(sobre); encima = sobre
+        for dz in (30, 20, 10):                # lo mas alto posible SIN correrse de lado (cerca del limite
+            q = desplazar(sobre, 0, 0, dz, max_cambio=60)   # del brazo, subir lo tira hacia la base)
+            p = fk(q)
+            if math.hypot(p[0] - p0[0], p[1] - p0[1]) <= 5:
+                encima = q
+                break
         pasos = [("ALTO_" + lugar, alto), ("ENCIMA_" + lugar, encima)]
         for nombre, q in (pasos if bajando else pasos[::-1]):
             self.ir(nombre, 6.0, objetivo=q)       # 6 grados: llega de verdad, no corta por abajo
